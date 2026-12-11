@@ -1,0 +1,433 @@
+import io
+from pathlib import Path
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import app.database as db_mod
+from app.config import settings
+from app.main import app
+
+
+def test_end_to_end_mvp_flows(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_reno.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with TestClient(app) as client:
+        # 1. Health check & default seeded project
+        r = client.get("/api/health")
+        assert r.status_code == 200
+        projects = client.get("/api/projects").json()
+        assert len(projects) >= 1
+        pid = projects[0]["id"]
+
+        # 2. Tasks & DAG dependency order
+        tasks_payload = client.get(f"/api/projects/{pid}/tasks").json()
+        tasks = tasks_payload["tasks"]
+        deps = tasks_payload["dependencies"]
+        assert len(tasks) >= 15
+        assert len(deps) >= 10
+        first_task = next(t for t in tasks if t["code"] == "measure_design")
+        assert first_task["status"] == "ready"
+        assert first_task["planned_start"] is not None
+
+        # Complete measure_design -> appliance_plan & demolition become ready
+        upd = client.patch(f"/api/tasks/{first_task['id']}", json={"status": "accepted"})
+        assert upd.status_code == 200
+        tasks_after = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+        app_plan = next(t for t in tasks_after if t["code"] == "appliance_plan")
+        assert app_plan["status"] == "ready"
+
+        # 3. Appliances & dimension check
+        rooms = client.get(f"/api/projects/{pid}/rooms").json()
+        kitchen = next(rm for rm in rooms if rm["name"] == "厨房")
+        oversized = client.post(
+            f"/api/projects/{pid}/appliances",
+            json={
+                "room_id": kitchen["id"],
+                "category": "大家电",
+                "name": "超宽对开门冰箱",
+                "dimensions": {"width_mm": 980, "depth_mm": 650, "height_mm": 1900, "clearance_side_mm": 20},
+                "lead_time_days": 5,
+            },
+        )
+        assert oversized.status_code == 200
+        assert oversized.json()["dimension_check_result"]["status"] == "fail"
+
+        # 4. Site inspection photo + auto-created high-risk rectification blocks payment
+        demolition = next(t for t in tasks_after if t["code"] == "demolition")
+        inspect_resp = client.post(
+            f"/api/projects/{pid}/inspections/analyze",
+            data={"task_id": str(demolition["id"]), "room_id": str(kitchen["id"]), "user_note": "发现承重墙横槽开得太深，严重开裂隐患"},
+            files={"files": ("site.jpg", io.BytesIO(b"fake-jpeg-bytes"), "image/jpeg")},
+        )
+        assert inspect_resp.status_code == 200
+        created_issues = inspect_resp.json()["created_issues"]
+        assert len(created_issues) >= 1
+
+        # Create high-severity issue tied to demolition and confirm milestone pay is blocked
+        high_issue = client.post(
+            f"/api/projects/{pid}/rectifications",
+            json={"task_id": demolition["id"], "room_id": kitchen["id"], "title": "过梁缺失", "severity": "high"},
+        ).json()
+        budget_data = client.get(f"/api/projects/{pid}/budget").json()
+        first_ms = budget_data["milestones"][0]
+        pay_blocked = client.post(f"/api/milestones/{first_ms['id']}/pay")
+        assert pay_blocked.status_code == 409
+
+        # Close high-severity issue with verification photo -> unblocks milestone
+        verify_resp = client.post(
+            f"/api/rectifications/{high_issue['id']}/verify",
+            data={"status": "closed"},
+            files={"files": ("fixed.jpg", io.BytesIO(b"fixed-jpeg"), "image/jpeg")},
+        )
+        assert verify_resp.status_code == 200
+        assert verify_resp.json()["status"] == "closed"
+
+        # 5. Hidden work archive & Q&A
+        hw = client.post(
+            f"/api/projects/{pid}/hidden-works",
+            data={"room_id": str(kitchen["id"]), "stage": "水电改造", "wall_orientation": "北墙", "title": "厨房北墙冷热水管走向", "notes": "左热右冷离地45cm"},
+            files={"file": ("pipe.jpg", io.BytesIO(b"pipe-jpeg"), "image/jpeg")},
+        )
+        assert hw.status_code == 200
+        q_resp = client.post(f"/api/projects/{pid}/hidden-works/query", json={"question": "厨房北墙下面有水管吗？"})
+        assert q_resp.status_code == 200
+        assert hw.json()["id"] in q_resp.json()["matched_archive_ids"]
+
+        # 6. Quick note & Quote audit & Public share link
+        qn = client.post(f"/api/projects/{pid}/quick-note?commit=true", json={"text": "今天买厨房瓷砖花了 4200 元"})
+        assert qn.status_code == 200
+        assert qn.json()["committed"]["type"] == "budget_item"
+
+        qa = client.post(
+            f"/api/projects/{pid}/quote-audits",
+            data={"title": "半包报价单初审", "raw_text": "水电改造按实际发生结算，电线未写明品牌。"},
+        )
+        assert qa.status_code == 200
+        assert len(qa.json()["audit"]["risk_items"]) >= 1
+
+        share = client.post(f"/api/projects/{pid}/shares", json={"title": "工长整改清单", "valid_days": 3}).json()
+        pub = client.get(f"/api/share/{share['token']}")
+        assert pub.status_code == 200
+        assert len(pub.json()["issues"]) >= 1
+
+        # 7. Design documents (floor plan / balcony window specs) & Material pricing
+        doc_resp = client.post(
+            f"/api/projects/{pid}/documents",
+            data={
+                "doc_type": "封阳台封窗资料",
+                "title": "南阳台封窗配置方案",
+                "version": "v2",
+                "specs_json": '{"profile_series": "108断桥铝", "wall_thickness_mm": "1.8", "glass": "5+20A+5 Low-E", "area_sqm": "12.5"}',
+                "notes": "加装3根转角立柱，室外打耐候密封胶",
+            },
+            files={"file": ("balcony.pdf", io.BytesIO(b"%PDF-1.4 fake"), "application/pdf")},
+        )
+        assert doc_resp.status_code == 200
+        assert doc_resp.json()["specs"]["profile_series"] == "108断桥铝"
+        docs_list = client.get(f"/api/projects/{pid}/documents?doc_type=封阳台封窗资料").json()
+        assert len(docs_list) == 1
+
+        mat_resp = client.post(
+            f"/api/projects/{pid}/materials",
+            json={
+                "category": "门窗",
+                "name": "主卧断桥铝内开内倒窗",
+                "brand_spec": "108系列 1.8mm 好博五金",
+                "unit": "㎡",
+                "quantity": 6.5,
+                "unit_price": 920,
+                "extra_fee": 600,
+                "status": "已付定金",
+                "paid_amount": 3000,
+                "supplier": "XX门窗旗舰店",
+            },
+        )
+        assert mat_resp.status_code == 200
+        assert mat_resp.json()["total_price"] == 6580.0
+        mats_summary = client.get(f"/api/projects/{pid}/materials").json()
+        assert mats_summary["summary"]["by_category"]["门窗"] >= 6580.0
+
+        # 8. P0: Balcony window DAG tasks, unified budget rollup, sync-material, API key masking, auth & daily digest
+        assert any(t["code"] == "balcony_window_measure" for t in tasks)
+        assert any(t["code"] == "balcony_window_install" for t in tasks)
+
+        unified_budget = client.get(f"/api/projects/{pid}/budget").json()
+        assert unified_budget["summary"]["total_contract"] >= 6580.0
+        assert any(row["category"] == "门窗" for row in unified_budget["category_rollup"])
+
+        appliances = client.get(f"/api/projects/{pid}/appliances").json()
+        sync_resp = client.post(f"/api/appliances/{appliances[0]['id']}/sync-material")
+        assert sync_resp.status_code == 200
+
+        # API key masking and preservation
+        patched = client.patch(
+            f"/api/projects/{pid}",
+            json={"ai_config": {"provider": "gemini", "gemini_api_key": "AIzaSecretTestKey9999"}},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["ai_config"]["gemini_api_key"] == ""
+        assert patched.json()["ai_config"]["has_gemini_key"] is True
+        assert patched.json()["ai_config"]["gemini_api_key_masked"] == "AIza****9999"
+
+        # Digest trigger
+        digest = client.post(f"/api/projects/{pid}/daily-digest")
+        assert digest.status_code == 200
+        assert "今日装修日报" in digest.json()["title"]
+
+        # Auth enable, cookie logout, 401 guard, login, and public share bypass
+        setup_auth = client.post(
+            "/api/auth/setup",
+            json={"enabled": True, "owner_passcode": "home123", "member_passcode": "fam456"},
+        )
+        assert setup_auth.status_code == 200
+        # Cookie set by setup_auth works for browser/<img> requests; clearing via logout triggers 401
+        assert client.get(f"/api/projects/{pid}").status_code == 200
+        assert client.post("/api/auth/logout").status_code == 200
+        assert client.get(f"/api/projects/{pid}").status_code == 401
+        assert client.get(f"/api/share/{share['token']}").status_code == 200
+
+        login_member_resp = client.post("/api/auth/login", json={"passcode": "fam456"})
+        login_member = login_member_resp.json()
+        assert login_member["role"] == "member"
+        client.cookies.clear()  # Test explicit Bearer token paths without leftover cookie
+        # Member can read projects but cannot update owner settings
+        assert (
+            client.get(
+                f"/api/projects/{pid}",
+                headers={"Authorization": f"Bearer {login_member['access_token']}"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.patch(
+                f"/api/projects/{pid}",
+                json={"city": "杭州"},
+                headers={"Authorization": f"Bearer {login_member['access_token']}"},
+            ).status_code
+            == 403
+        )
+
+        # Member is blocked from owner-only mutations (payment, share links, delete, budget)
+        member_headers = {"Authorization": f"Bearer {login_member['access_token']}"}
+        assert client.post(f"/api/milestones/{first_ms['id']}/pay", headers=member_headers).status_code == 403
+        assert (
+            client.post(
+                f"/api/projects/{pid}/shares",
+                json={"title": "未授权分享", "valid_days": 1},
+                headers=member_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/api/projects/{pid}/budget/items",
+                json={"category": "主材", "item_name": "测试"},
+                headers=member_headers,
+            ).status_code
+            == 403
+        )
+        assert client.delete(f"/api/materials/{mat_resp.json()['id']}", headers=member_headers).status_code == 403
+        assert client.delete(f"/api/documents/{doc_resp.json()['id']}", headers=member_headers).status_code == 403
+
+        # Uploads are protected when auth is enabled, but issue photos work via share_token
+        doc_url = doc_resp.json()["file_url"]
+        assert client.get(doc_url).status_code == 401
+        assert client.get(doc_url, headers=member_headers).status_code == 200
+        assert client.get(f"{doc_url}?share_token={share['token']}").status_code == 401
+
+        shared_issue_img = pub.json()["issues"][0]["before_images"][0]
+        assert "?share_token=" in shared_issue_img
+        assert client.get(shared_issue_img.split("?")[0]).status_code == 401
+        assert client.get(shared_issue_img).status_code == 200
+
+        # Owner setup preserves member passcode when left blank, and clears only with clear_member_passcode=True
+        login_owner = client.post("/api/auth/login", json={"passcode": "home123"}).json()
+        assert login_owner["role"] == "owner"
+        owner_headers = {"Authorization": f"Bearer {login_owner['access_token']}"}
+        keep_member = client.post(
+            "/api/auth/setup",
+            json={"enabled": True, "owner_passcode": "", "member_passcode": ""},
+            headers=owner_headers,
+        )
+        assert keep_member.status_code == 200
+        assert keep_member.json()["has_member_passcode"] is True
+
+        clear_member = client.post(
+            "/api/auth/setup",
+            json={"enabled": True, "owner_passcode": "", "member_passcode": "", "clear_member_passcode": True},
+            headers=owner_headers,
+        )
+        assert clear_member.status_code == 200
+        assert clear_member.json()["has_member_passcode"] is False
+        assert client.post("/api/auth/login", json={"passcode": "fam456"}).status_code == 401
+
+
+def test_webhook_ssrf_guard():
+    from app.services.notifier import is_safe_webhook_url
+
+    assert is_safe_webhook_url("http://open.feishu.cn/open-apis/bot/v2/hook/abc") is False
+    assert is_safe_webhook_url("https://localhost/hook") is False
+    assert is_safe_webhook_url("https://127.0.0.1/hook") is False
+    assert is_safe_webhook_url("https://192.168.1.10/hook") is False
+    assert is_safe_webhook_url("https://169.254.169.254/latest/meta-data/") is False
+    assert is_safe_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc") is True
+
+
+def test_three_table_boundaries_and_dedup(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_finance.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with TestClient(app) as client:
+        pid = client.get("/api/projects").json()[0]["id"]
+
+        # 1. Compare group deduplication in MaterialPriceItem + Budget rollup
+        before_budget = client.get(f"/api/projects/{pid}/budget").json()
+        base_comparing = before_budget["summary"]["total_comparing"]
+        base_contract = before_budget["summary"]["total_contract"]
+
+        q1 = client.post(
+            f"/api/projects/{pid}/materials",
+            json={
+                "category": "门窗",
+                "compare_group": "书房系统窗",
+                "name": "书房系统窗-A商家",
+                "unit": "项",
+                "quantity": 1,
+                "unit_price": 10000,
+                "status": "比价中",
+            },
+        ).json()
+        q2 = client.post(
+            f"/api/projects/{pid}/materials",
+            json={
+                "category": "门窗",
+                "compare_group": "书房系统窗",
+                "name": "书房系统窗-B商家",
+                "unit": "项",
+                "quantity": 1,
+                "unit_price": 14000,
+                "status": "比价中",
+            },
+        ).json()
+
+        mid_budget = client.get(f"/api/projects/{pid}/budget").json()
+        # Two quotes (10000 & 14000) in same compare_group only add average 12000, NOT 24000
+        assert mid_budget["summary"]["total_comparing"] == round(base_comparing + 12000.0, 2)
+
+        # Select q1 as winner -> q2 automatically marked 已淘汰, projected switches from +12000 comparing to +10000 confirmed
+        sel = client.post(f"/api/materials/{q1['id']}/select").json()
+        assert sel["selected"]["status"] == "已定未付"
+        assert q2["id"] in sel["eliminated_ids"]
+
+        after_select_budget = client.get(f"/api/projects/{pid}/budget").json()
+        assert after_select_budget["summary"]["total_comparing"] == base_comparing
+        assert after_select_budget["summary"]["total_contract"] == round(base_contract + 10000.0, 2)
+
+        # 2. included_in_budget=False excludes reference item even when marked 已结清
+        client.post(
+            f"/api/projects/{pid}/materials",
+            json={
+                "category": "辅料",
+                "name": "半包电线抽检备查",
+                "unit": "项",
+                "quantity": 1,
+                "unit_price": 3500,
+                "paid_amount": 3500,
+                "status": "已结清",
+                "included_in_budget": False,
+            },
+        )
+        after_excl = client.get(f"/api/projects/{pid}/budget").json()
+        assert after_excl["summary"]["total_contract"] == after_select_budget["summary"]["total_contract"]
+        assert after_excl["summary"]["excluded_materials_count"] >= 1
+
+        # 3. 1-to-1 Appliance <-> Material sync persists across renames and price updates
+        app_id = client.get(f"/api/projects/{pid}/appliances").json()[0]["id"]
+        sync1 = client.post(f"/api/appliances/{app_id}/sync-material").json()
+        mat_id = sync1["material_item"]["id"]
+
+        patched_app = client.patch(
+            f"/api/appliances/{app_id}",
+            json={"name": "西门子嵌入式洗碗机（改名后）", "price_actual": 6299, "status": "ordered"},
+        ).json()
+        assert patched_app["synced_material_id"] == mat_id
+        assert patched_app["synced_material_total"] == 6299.0
+        assert patched_app["synced_material_status"] == "已付定金"
+
+        # Calling sync-material again updates the same material row without creating a duplicate
+        sync2 = client.post(f"/api/appliances/{app_id}/sync-material").json()
+        assert sync2["created"] is False
+        assert sync2["material_item"]["id"] == mat_id
+
+        # 4. Duplicate warning detection + move-to-materials + quick-note?target=material
+        dup_budget = client.post(
+            f"/api/projects/{pid}/budget/items",
+            json={
+                "category": "门窗",
+                "item_name": "书房系统窗-A商家",
+                "budget_amount": 10000,
+                "contract_amount": 10000,
+                "paid_amount": 5000,
+            },
+        ).json()
+        with_warn = client.get(f"/api/projects/{pid}/budget").json()
+        assert any(w["budget_item_id"] == dup_budget["id"] for w in with_warn["duplicate_warnings"])
+
+        # Move an ad-hoc budget item to materials
+        adhoc = client.post(
+            f"/api/projects/{pid}/budget/items",
+            json={"category": "主材", "item_name": "阳台花砖自购", "contract_amount": 1800, "paid_amount": 1800},
+        ).json()
+        moved = client.post(f"/api/budget/items/{adhoc['id']}/move-to-materials")
+        assert moved.status_code == 200
+        assert moved.json()["material_item"]["total_price"] == 1800.0
+        assert client.delete(f"/api/budget/items/{adhoc['id']}").status_code == 404
+
+        qn_mat = client.post(
+            f"/api/projects/{pid}/quick-note?commit=true&target=material",
+            json={"text": "今天买全屋开关插座花了 1850 元"},
+        )
+        assert qn_mat.status_code == 200
+        assert qn_mat.json()["committed"]["type"] == "material_item"

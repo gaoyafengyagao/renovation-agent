@@ -1,0 +1,16 @@
+{
+  "name": "智装管家 · AI 空间智控终端",
+  "short_name": "智装终端",
+  "description": "PC + 移动端科幻智能家装指挥台、采购倒计时与多模态视觉监理",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#040814",
+  "theme_color": "#06b6d4",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

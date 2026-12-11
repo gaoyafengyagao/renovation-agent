@@ -1,0 +1,462 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Mic,
+  RefreshCw,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
+import { useProject } from "@/components/AppShell";
+import { api } from "@/lib/api";
+import type {
+  ApplianceItem,
+  BudgetOverview,
+  NotificationItem,
+  RectificationIssue,
+  Task,
+} from "@/lib/types";
+
+export default function DashboardPage() {
+  const { activeProject, loading } = useProject();
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [appliances, setAppliances] = useState<ApplianceItem[]>([]);
+  const [issues, setIssues] = useState<RectificationIssue[]>([]);
+  const [budget, setBudget] = useState<BudgetOverview | null>(null);
+  const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Quick note (Voice / Text)
+  const [noteText, setNoteText] = useState("");
+  const [listening, setListening] = useState(false);
+  const [notePreview, setNotePreview] = useState<Record<string, unknown> | null>(null);
+  const [noteStatus, setNoteStatus] = useState("");
+
+  const loadAll = useCallback(async () => {
+    if (!activeProject) return;
+    const pid = activeProject.id;
+    const [tRes, aRes, iRes, bRes, nRes] = await Promise.all([
+      api.get<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`),
+      api.get<ApplianceItem[]>(`/api/projects/${pid}/appliances`),
+      api.get<RectificationIssue[]>(`/api/projects/${pid}/rectifications`),
+      api.get<BudgetOverview>(`/api/projects/${pid}/budget`),
+      api.get<NotificationItem[]>(`/api/projects/${pid}/notifications`),
+    ]);
+    setTasks(tRes.tasks);
+    setAppliances(aRes);
+    setIssues(iRes);
+    setBudget(bRes);
+    setNotifs(nRes);
+  }, [activeProject]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleRefreshAlerts = async () => {
+    if (!activeProject) return;
+    setRefreshing(true);
+    try {
+      const updated = await api.post<NotificationItem[]>(
+        `/api/projects/${activeProject.id}/notifications/refresh`
+      );
+      setNotifs(updated);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleMarkRead = async (id: number) => {
+    await api.post(`/api/notifications/${id}/read`);
+    setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+  };
+
+  const handleVoiceInput = () => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        onresult: (e: { results: { [k: number]: { [k: number]: { transcript: string } } } }) => void;
+        onend: () => void;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        onresult: (e: { results: { [k: number]: { [k: number]: { transcript: string } } } }) => void;
+        onend: () => void;
+        start: () => void;
+      };
+    };
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec) {
+      setNoteStatus("当前浏览器不支持直接语音识别，可使用手机输入法语音转文字或直接输入。");
+      return;
+    }
+    const recognition = new Rec();
+    recognition.lang = "zh-CN";
+    setListening(true);
+    setNoteStatus("正在聆听工地速记...");
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      setNoteText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    };
+    recognition.onend = () => {
+      setListening(false);
+      setNoteStatus("");
+    };
+    recognition.start();
+  };
+
+  const handleParseNote = async (commit: boolean, target: "auto" | "material" | "budget" = "auto") => {
+    if (!activeProject || !noteText.trim()) return;
+    setNoteStatus(commit ? "正在归档入库..." : "AI 正在解析归类...");
+    try {
+      const res = await api.post<{ parsed: Record<string, unknown>; committed: { type: string } | null }>(
+        `/api/projects/${activeProject.id}/quick-note?commit=${commit}&target=${target}`,
+        { text: noteText.trim() }
+      );
+      if (commit) {
+        setNotePreview(null);
+        setNoteText("");
+        setNoteStatus(
+          res.committed?.type === "material_item"
+            ? "已归档至【材料价格台账】（避免重复记账）！"
+            : "已成功归档入库！"
+        );
+        await loadAll();
+      } else {
+        setNotePreview(res.parsed);
+        setNoteStatus("");
+      }
+    } catch (e) {
+      setNoteStatus((e as Error).message);
+    }
+  };
+
+  if (loading || !activeProject) {
+    return <div className="py-12 text-center text-cyan-300/70 font-mono text-sm">SYNCING PROJECT TELEMETRY...</div>;
+  }
+
+  const acceptedCount = tasks.filter((t) => t.status === "accepted").length;
+  const progressPct = tasks.length ? Math.round((acceptedCount / tasks.length) * 100) : 0;
+  const openIssues = issues.filter((i) => i.status !== "closed");
+  const highIssues = openIssues.filter((i) => i.severity === "high");
+  const unreadNotifs = notifs.filter((n) => !n.is_read);
+  const readyTasks = tasks.filter((t) => t.status === "ready" || t.status === "in_progress");
+  const urgentAppliances = appliances.filter((a) => a.status === "shortlisted" || a.status === "selected").slice(0, 4);
+
+  return (
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-mono tracking-widest text-cyan-400/80 uppercase">
+            COMMAND CENTER // 全周期数字孪生总览
+          </div>
+          <h1 className="text-xl md:text-2xl font-bold text-slate-100 mt-0.5">{activeProject.name}</h1>
+          <p className="text-xs sm:text-sm text-slate-400 mt-0.5 tabular-nums">
+            {activeProject.city} · {activeProject.house_type} · {activeProject.renovation_mode} · 计划开工 {activeProject.start_date}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleRefreshAlerts}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#0b1426]/80 text-sm font-medium text-cyan-200 hover:bg-cyan-500/15 transition"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin text-cyan-300" : ""}`} />
+            重算排期与预警
+          </button>
+          <Link
+            href="/inspect"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sci-btn-primary text-sm"
+          >
+            <Camera className="w-4 h-4" />
+            工地拍照巡检
+          </Link>
+        </div>
+      </div>
+
+      {/* KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+        <div className="sci-panel sci-panel-hover rounded-2xl p-4 relative overflow-hidden">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>整体施工进度</span>
+            <CheckCircle2 className="w-4 h-4 text-cyan-400" />
+          </div>
+          <div className="text-2xl font-bold text-cyan-300 tabular-nums">{progressPct}%</div>
+          <div className="mt-2 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 shadow-[0_0_10px_rgba(34,211,238,0.6)]"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+          <div className="text-xs text-slate-400 mt-1.5 tabular-nums">
+            已验收 {acceptedCount} / {tasks.length} 项工序
+          </div>
+        </div>
+
+        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>待整改隐患</span>
+            <AlertTriangle className={`w-4 h-4 ${highIssues.length > 0 ? "text-rose-400" : "text-amber-400"}`} />
+          </div>
+          <div className="text-2xl font-bold text-slate-100 tabular-nums">{openIssues.length}</div>
+          <div className={`text-xs mt-1 ${highIssues.length > 0 ? "text-rose-400" : "text-emerald-400"}`}>
+            {highIssues.length > 0 ? `含 ${highIssues.length} 项高风险卡点` : "暂无高风险卡点"}
+          </div>
+        </div>
+
+        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>未读主动预警</span>
+            <Bell className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="text-2xl font-bold text-slate-100 tabular-nums">{unreadNotifs.length}</div>
+          <div className="text-xs text-slate-400 mt-1">采购倒计时 & 进场交底</div>
+        </div>
+
+        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>已付 / 总预算</span>
+            <Wallet className="w-4 h-4 text-indigo-400" />
+          </div>
+          <div className="text-2xl font-bold text-indigo-300 tabular-nums">
+            ¥{((budget?.summary.total_paid || 0) / 10000).toFixed(1)}w
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            总预算 ¥{(activeProject.total_budget / 10000).toFixed(1)}w
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Access to Blueprints & Material Pricing */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Link
+          href="/documents"
+          className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
+        >
+          <div>
+            <div className="text-sm font-bold text-slate-100">户型图 · 设计图 · 封阳台封窗资料</div>
+            <div className="text-xs text-slate-400 mt-0.5">上传图纸文件与型材/玻璃/五金专项配置参数</div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
+        </Link>
+        <Link
+          href="/materials"
+          className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
+        >
+          <div>
+            <div className="text-sm font-bold text-slate-100">主材 · 辅料 · 电器 · 门窗价格登记</div>
+            <div className="text-xs text-slate-400 mt-0.5">按单价×数量+附加费自动算总价，同组比价自动去重</div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
+        </Link>
+      </div>
+
+      {/* Mobile-friendly Quick Voice/Text Note */}
+      <section className="rounded-2xl p-4 md:p-5 border border-cyan-400/35 bg-gradient-to-r from-[#0a1d3a]/90 via-[#0d2247]/90 to-[#1a1845]/90 shadow-[0_0_30px_rgba(6,182,212,0.16)]">
+        <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200 mb-2.5">
+          <Sparkles className="w-4 h-4 text-cyan-400" />
+          NEURAL QUICK-NOTE // 工地语音与口语极简速记
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex-1 flex items-center bg-[#040915]/90 border border-cyan-500/30 rounded-xl px-3 py-2 text-slate-100">
+            <input
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              placeholder="例如：主卫墙砖发现两块空鼓明天重贴 / 今天买开关插座花了1850元"
+              className="flex-1 bg-transparent border-0 text-sm focus:outline-none focus:ring-0"
+            />
+            <button
+              type="button"
+              onClick={handleVoiceInput}
+              className={`ml-2 p-1.5 rounded-lg ${listening ? "bg-rose-500/20 text-rose-300 animate-pulse" : "text-cyan-300 hover:bg-cyan-500/15"}`}
+              title="语音输入"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => handleParseNote(false)}
+              className="px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-sm font-medium whitespace-nowrap"
+            >
+              AI 识别预览
+            </button>
+            <button
+              type="button"
+              onClick={() => handleParseNote(true)}
+              className="px-4 py-2 rounded-xl sci-btn-primary text-sm whitespace-nowrap"
+            >
+              直接归档
+            </button>
+          </div>
+        </div>
+        {noteStatus && <div className="text-xs text-cyan-300 mt-2">{noteStatus}</div>}
+        {notePreview && (
+          <div className="mt-3 sci-subcard rounded-xl p-3 text-xs space-y-2 border border-cyan-400/30">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-100">
+              <span>
+                识别类型：
+                {notePreview.action_type === "expense" ? "💰 支出记账" : "🔧 待办/整改记录"} ·{" "}
+                {String(notePreview.title || "")}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {notePreview.action_type === "expense" ? (
+                  <>
+                    <button
+                      onClick={() => handleParseNote(true, "material")}
+                      className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
+                    >
+                      记入材料价格台账（推荐）
+                    </button>
+                    <button
+                      onClick={() => handleParseNote(true, "budget")}
+                      className="px-2.5 py-1 rounded-lg border border-slate-600 bg-slate-800/80 text-slate-200"
+                    >
+                      记入施工/预算台账
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => handleParseNote(true)}
+                    className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
+                  >
+                    确认入库
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="text-slate-300">
+              {String(notePreview.description || "")}
+              {Number(notePreview.amount || 0) > 0 ? `（金额：¥${Number(notePreview.amount)}）` : ""}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Proactive Alerts */}
+        <section className="sci-panel rounded-2xl p-4 md:p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-bold text-slate-100 flex items-center gap-2">
+              <Bell className="w-4 h-4 text-amber-400" />
+              实时进展与前置预警
+            </h2>
+            <span className="text-xs text-slate-400 font-mono">共 {notifs.length} 条</span>
+          </div>
+          <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+            {notifs.length === 0 ? (
+              <p className="text-sm text-slate-400 py-6 text-center">暂无预警，点击右上角可重算最新提醒。</p>
+            ) : (
+              notifs.map((n) => (
+                <div
+                  key={n.id}
+                  className={`p-3 rounded-xl border text-sm ${
+                    n.is_read
+                      ? "bg-[#060b19]/60 border-slate-800 text-slate-500"
+                      : n.severity === "high"
+                      ? "bg-rose-500/10 border-rose-400/35 text-rose-100"
+                      : n.severity === "warning"
+                      ? "bg-amber-500/10 border-amber-400/35 text-amber-100"
+                      : "bg-cyan-500/10 border-cyan-400/30 text-cyan-50"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold">{n.title}</div>
+                    {!n.is_read && (
+                      <button
+                        onClick={() => handleMarkRead(n.id)}
+                        className="text-xs text-cyan-300 hover:underline shrink-0"
+                      >
+                        已读
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs mt-1 leading-relaxed opacity-85">{n.body}</p>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* Next Actionable Tasks & Urgent Purchases */}
+        <div className="space-y-6">
+          <section className="sci-panel rounded-2xl p-4 md:p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-bold text-slate-100 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-cyan-400" />
+                当前可执行 / 进行中工序
+              </h2>
+              <Link href="/tasks" className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200">
+                全部台账 <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+            <div className="space-y-2">
+              {readyTasks.slice(0, 4).map((t) => (
+                <Link
+                  key={t.id}
+                  href="/tasks"
+                  className="block p-3 rounded-xl sci-subcard hover:border-cyan-400/40 transition"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-sm text-slate-100">
+                      [{t.stage}] {t.title}
+                    </span>
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-full font-medium border ${
+                        t.status === "in_progress"
+                          ? "bg-sky-500/15 text-sky-300 border-sky-400/30"
+                          : "bg-cyan-500/15 text-cyan-300 border-cyan-400/30"
+                      }`}
+                    >
+                      {t.status === "in_progress" ? "施工中" : "可开始"}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1 tabular-nums">
+                    计划：{t.planned_start} ~ {t.planned_end}（{t.duration_days}天）
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          <section className="sci-panel rounded-2xl p-4 md:p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-bold text-slate-100">待定型号 / 即将到采购期设备</h2>
+              <Link href="/appliances" className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200">
+                买装管理 <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+            <div className="space-y-2">
+              {urgentAppliances.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between p-2.5 rounded-xl sci-subcard text-sm"
+                >
+                  <div>
+                    <div className="font-medium text-slate-100">{item.name}</div>
+                    <div className="text-xs text-slate-400 tabular-nums">
+                      最晚定型号/下单：{item.order_deadline || "待排期"} · 提前期 {item.lead_time_days} 天
+                    </div>
+                  </div>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                    {item.status === "selected" ? "已锁型号" : "待选型号"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

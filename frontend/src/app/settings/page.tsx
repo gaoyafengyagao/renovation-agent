@@ -1,0 +1,466 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { BellRing, Bot, Lock, Ruler, Save, Send } from "lucide-react";
+import { useProject } from "@/components/AppShell";
+import { api, setAuthToken } from "@/lib/api";
+import type { AuthStatus, Room } from "@/lib/types";
+
+export default function SettingsPage() {
+  const { activeProject, reloadProjects, userRole, authEnabled } = useProject();
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [saveMsg, setSaveMsg] = useState("");
+  const [webhookMsg, setWebhookMsg] = useState("");
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authForm, setAuthForm] = useState({
+    enabled: false,
+    owner_passcode: "",
+    member_passcode: "",
+    clear_member_passcode: false,
+  });
+  const [authMsg, setAuthMsg] = useState("");
+
+  const [aiConfig, setAiConfig] = useState({
+    provider: "demo",
+    gemini_api_key: "",
+    gemini_api_key_masked: "",
+    has_gemini_key: false,
+    gemini_model: "gemini-2.5-flash",
+    openai_base_url: "https://api.openai.com/v1",
+    openai_api_key: "",
+    openai_api_key_masked: "",
+    has_openai_key: false,
+    openai_model: "gpt-4o-mini",
+  });
+
+  const [webhookConfig, setWebhookConfig] = useState({
+    feishu_url: "",
+    wecom_url: "",
+    dingtalk_url: "",
+    daily_push_enabled: true,
+  });
+
+  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!activeProject) return;
+    setAiConfig({
+      provider: String(activeProject.ai_config?.provider || "demo"),
+      gemini_api_key: "",
+      gemini_api_key_masked: String(activeProject.ai_config?.gemini_api_key_masked || ""),
+      has_gemini_key: Boolean(activeProject.ai_config?.has_gemini_key),
+      gemini_model: String(activeProject.ai_config?.gemini_model || "gemini-2.5-flash"),
+      openai_base_url: String(activeProject.ai_config?.openai_base_url || "https://api.openai.com/v1"),
+      openai_api_key: "",
+      openai_api_key_masked: String(activeProject.ai_config?.openai_api_key_masked || ""),
+      has_openai_key: Boolean(activeProject.ai_config?.has_openai_key),
+      openai_model: String(activeProject.ai_config?.openai_model || "gpt-4o-mini"),
+    });
+    setWebhookConfig({
+      feishu_url: String(activeProject.webhook_config?.feishu_url || ""),
+      wecom_url: String(activeProject.webhook_config?.wecom_url || ""),
+      dingtalk_url: String(activeProject.webhook_config?.dingtalk_url || ""),
+      daily_push_enabled: activeProject.webhook_config?.daily_push_enabled !== false,
+    });
+    const [rList, aStatus] = await Promise.all([
+      api.get<Room[]>(`/api/projects/${activeProject.id}/rooms`),
+      api.get<AuthStatus>("/api/auth/status"),
+    ]);
+    setRooms(rList);
+    setAuthStatus(aStatus);
+    setAuthForm((prev) => ({ ...prev, enabled: aStatus.auth_enabled }));
+  }, [activeProject]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProject) return;
+    await api.patch(`/api/projects/${activeProject.id}`, {
+      ai_config: aiConfig,
+      webhook_config: webhookConfig,
+    });
+    await reloadProjects();
+    setSaveMsg("模型与推送配置已保存！");
+    setTimeout(() => setSaveMsg(""), 2500);
+  };
+
+  const handleTestWebhook = async () => {
+    if (!activeProject) return;
+    await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
+    const res = await api.post<{ sent_channels: string[] }>(`/api/projects/${activeProject.id}/webhook-test`);
+    setWebhookMsg(`已触发推送通道：${res.sent_channels.join(", ")}`);
+  };
+
+  const handleSendDailyDigest = async () => {
+    if (!activeProject) return;
+    await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
+    const res = await api.post<{ title: string; body: string; sent_channels: string[] }>(
+      `/api/projects/${activeProject.id}/daily-digest`
+    );
+    setWebhookMsg(
+      res.title
+        ? `已生成并发送今日日报（${res.sent_channels.join(", ")}）：${res.body.replace(/\n/g, " | ")}`
+        : "今日暂无待办预警项。"
+    );
+  };
+
+  const handleSaveAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthMsg("");
+    try {
+      const res = await api.post<{ enabled: boolean; access_token: string }>("/api/auth/setup", authForm);
+      if (res.access_token) {
+        setAuthToken(res.access_token);
+      }
+      setAuthForm((prev) => ({
+        ...prev,
+        owner_passcode: "",
+        member_passcode: "",
+        clear_member_passcode: false,
+      }));
+      setAuthMsg(res.enabled ? "已开启家庭口令保护！公网/局域网访问需验证口令。" : "已关闭口令保护。");
+      await loadData();
+    } catch (err) {
+      setAuthMsg((err as Error).message);
+    }
+  };
+
+  const handleSaveRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRoom) return;
+    await api.patch(`/api/rooms/${editingRoom.id}`, {
+      dimensions: editingRoom.dimensions,
+      notes: editingRoom.notes,
+    });
+    setEditingRoom(null);
+    await loadData();
+  };
+
+  if (!activeProject) return null;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <div className="text-[11px] font-mono tracking-widest text-cyan-400/80 uppercase">
+          SYSTEM CONFIG // 核心模型、推送与安全参数
+        </div>
+        <h1 className="text-xl font-bold text-slate-100 mt-0.5">档案设置、多模型 AI 接入与提醒推送</h1>
+        <p className="text-xs text-slate-400 mt-0.5">
+          可随时切换 Gemini 原生多模态或国内/OpenAI 兼容大模型（如 Qwen-VL / DeepSeek），并配置手机端主动消息推送
+        </p>
+      </div>
+
+      {authEnabled && userRole !== "owner" && (
+        <div className="bg-amber-500/10 border border-amber-400/35 text-amber-200 rounded-xl px-4 py-3 text-xs">
+          当前为【家庭成员】只读权限，仅【主理人】口令可修改 AI 密钥、推送 Webhook、口令保护与房间尺寸配置。
+        </div>
+      )}
+
+      <form onSubmit={handleSaveConfig} className="space-y-6">
+        {/* AI Provider Adapter */}
+        <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-4">
+          <h2 className="font-bold text-slate-100 flex items-center gap-2">
+            <Bot className="w-4 h-4 text-cyan-400" />
+            多模型 AI 适配层设置
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            {[
+              { id: "demo", title: "离线智能规则演示", desc: "零配置即可体验巡检与审价流" },
+              { id: "gemini", title: "Google Gemini API", desc: "原生多模态识图与结构化输出" },
+              { id: "openai_compatible", title: "OpenAI 兼容接口", desc: "支持通义千问 VL / GPT / DeepSeek" },
+            ].map((opt) => (
+              <label
+                key={opt.id}
+                className={`p-3 rounded-xl border cursor-pointer transition ${
+                  aiConfig.provider === opt.id
+                    ? "border-cyan-400/60 bg-cyan-500/15 shadow-[0_0_16px_rgba(34,211,238,0.16)]"
+                    : "border-slate-700/70 bg-[#060b19]/70 hover:border-cyan-500/35"
+                }`}
+              >
+                <div className="flex items-center gap-2 font-semibold text-slate-100">
+                  <input
+                    type="radio"
+                    name="provider"
+                    checked={aiConfig.provider === opt.id}
+                    onChange={() => setAiConfig({ ...aiConfig, provider: opt.id })}
+                  />
+                  {opt.title}
+                </div>
+                <div className="text-slate-400 mt-1">{opt.desc}</div>
+              </label>
+            ))}
+          </div>
+
+          {aiConfig.provider === "gemini" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-2">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  Gemini API Key {aiConfig.has_gemini_key ? `(已保存: ${aiConfig.gemini_api_key_masked}，留空则保持不变)` : ""}
+                </label>
+                <input
+                  type="password"
+                  value={aiConfig.gemini_api_key}
+                  onChange={(e) => setAiConfig({ ...aiConfig, gemini_api_key: e.target.value })}
+                  placeholder={aiConfig.has_gemini_key ? "已加密脱敏保存，如需更换请重新输入" : "AIza..."}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">模型名称</label>
+                <input
+                  value={aiConfig.gemini_model}
+                  onChange={(e) => setAiConfig({ ...aiConfig, gemini_model: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+            </div>
+          )}
+
+          {aiConfig.provider === "openai_compatible" && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm pt-2">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Base URL</label>
+                <input
+                  value={aiConfig.openai_base_url}
+                  onChange={(e) => setAiConfig({ ...aiConfig, openai_base_url: e.target.value })}
+                  placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  API Key {aiConfig.has_openai_key ? `(已保存: ${aiConfig.openai_api_key_masked}，留空保持不变)` : ""}
+                </label>
+                <input
+                  type="password"
+                  value={aiConfig.openai_api_key}
+                  onChange={(e) => setAiConfig({ ...aiConfig, openai_api_key: e.target.value })}
+                  placeholder={aiConfig.has_openai_key ? "已保存密钥，如需更换请输入新Key" : "sk-..."}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">视觉/推理模型名</label>
+                <input
+                  value={aiConfig.openai_model}
+                  onChange={(e) => setAiConfig({ ...aiConfig, openai_model: e.target.value })}
+                  placeholder="qwen-vl-max / gpt-4o-mini"
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Webhook Push */}
+        <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-100 flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-amber-400" />
+              手机端主动消息推送与每日 09:00 定时日报
+            </h2>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestWebhook}
+                className="text-xs px-3 py-1.5 rounded-lg border border-cyan-500/30 bg-[#060b19]/80 text-cyan-200 hover:bg-cyan-500/15 font-medium"
+              >
+                发送测试推送
+              </button>
+              <button
+                type="button"
+                onClick={handleSendDailyDigest}
+                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-400/35 hover:bg-amber-500/25 font-medium"
+              >
+                <Send className="w-3.5 h-3.5" /> 立即发今日日报
+              </button>
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={webhookConfig.daily_push_enabled}
+              onChange={(e) => setWebhookConfig({ ...webhookConfig, daily_push_enabled: e.target.checked })}
+            />
+            启用后台每日定时扫描并自动推送《今日装修日报》（包含7日内待下单电器、明日进场交底与隐患预警）
+          </label>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
+            <input
+              placeholder="飞书机器人 Webhook URL"
+              value={webhookConfig.feishu_url}
+              onChange={(e) => setWebhookConfig({ ...webhookConfig, feishu_url: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+            <input
+              placeholder="企业微信机器人 Webhook URL"
+              value={webhookConfig.wecom_url}
+              onChange={(e) => setWebhookConfig({ ...webhookConfig, wecom_url: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+            <input
+              placeholder="钉钉机器人 Webhook URL"
+              value={webhookConfig.dingtalk_url}
+              onChange={(e) => setWebhookConfig({ ...webhookConfig, dingtalk_url: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+          </div>
+          {webhookMsg && <div className="text-xs text-cyan-300">{webhookMsg}</div>}
+        </section>
+
+        <div className="flex items-center gap-3">
+          <button type="submit" className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl sci-btn-primary text-sm">
+            <Save className="w-4 h-4" /> 保存全局配置
+          </button>
+          {saveMsg && <span className="text-sm text-emerald-400 font-medium">{saveMsg}</span>}
+        </div>
+      </form>
+
+      {/* Family Access Passcode Security */}
+      <form onSubmit={handleSaveAuth} className="sci-panel rounded-2xl p-4 md:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-100 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-cyan-400" />
+            家庭口令访问保护（公网/局域网访问建议开启）
+          </h2>
+          <span
+            className={`text-xs px-2.5 py-0.5 rounded-full font-medium border ${
+              authStatus?.auth_enabled
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/30"
+                : "bg-amber-500/15 text-amber-300 border-amber-400/30"
+            }`}
+          >
+            {authStatus?.auth_enabled ? "已开启口令保护" : "未开启（仅建议本地单机使用）"}
+          </span>
+        </div>
+        <label className="flex items-center gap-2 text-sm text-slate-300">
+          <input
+            type="checkbox"
+            checked={authForm.enabled}
+            onChange={(e) => setAuthForm({ ...authForm, enabled: e.target.checked })}
+          />
+          启用家庭访问口令（工长只读分享链接仍保持免登录）
+        </label>
+        {authForm.enabled && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">主理人口令（拥有全部管理权限）</label>
+              <input
+                type="password"
+                value={authForm.owner_passcode}
+                onChange={(e) => setAuthForm({ ...authForm, owner_passcode: e.target.value })}
+                placeholder={authStatus?.auth_enabled ? "留空则保留原主理人口令" : "设置主理人口令"}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                家庭成员口令（可选，{authStatus?.has_member_passcode ? "已设置，留空保持不变" : "支持看进度/现场巡检"}）
+              </label>
+              <input
+                type="password"
+                disabled={authForm.clear_member_passcode}
+                value={authForm.member_passcode}
+                onChange={(e) => setAuthForm({ ...authForm, member_passcode: e.target.value })}
+                placeholder={authStatus?.has_member_passcode ? "已设置成员口令，留空保留原口令" : "可选：给配偶或父母的共享口令"}
+                className="w-full border rounded-lg px-3 py-2 disabled:opacity-50"
+              />
+              {authStatus?.has_member_passcode && (
+                <label className="flex items-center gap-1.5 text-xs text-rose-300 mt-1.5">
+                  <input
+                    type="checkbox"
+                    checked={authForm.clear_member_passcode}
+                    onChange={(e) =>
+                      setAuthForm({ ...authForm, clear_member_passcode: e.target.checked, member_passcode: "" })
+                    }
+                  />
+                  清除当前家庭成员口令
+                </label>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="flex items-center gap-3">
+          <button type="submit" className="px-4 py-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold">
+            更新安全设置
+          </button>
+          {authMsg && <span className="text-xs text-cyan-300 font-medium">{authMsg}</span>}
+        </div>
+      </form>
+
+      {/* Room Dimensions Editor */}
+      <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-3">
+        <h2 className="font-bold text-slate-100 flex items-center gap-2">
+          <Ruler className="w-4 h-4 text-cyan-400" />
+          空间实测尺寸台账（修改后自动重算家具家电尺寸防呆）
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {rooms.map((r) => (
+            <div key={r.id} className="p-3 rounded-xl sci-subcard text-xs space-y-1.5">
+              <div className="flex items-center justify-between font-semibold text-slate-100 text-sm">
+                <span>{r.name}</span>
+                <button
+                  onClick={() => setEditingRoom(JSON.parse(JSON.stringify(r)))}
+                  className="text-xs text-cyan-300 hover:underline"
+                >
+                  修改尺寸
+                </button>
+              </div>
+              <div className="text-slate-300 tabular-nums">
+                长×宽×高：{r.dimensions?.length_mm || "-"} × {r.dimensions?.width_mm || "-"} ×{" "}
+                {r.dimensions?.ceiling_height_mm || "-"} mm
+              </div>
+              <div className="text-slate-400 tabular-nums">
+                预留位：{r.dimensions?.slot_width_mm || "-"} × {r.dimensions?.slot_depth_mm || "-"} mm · 门洞宽：
+                {r.dimensions?.door_width_mm || "-"} mm
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleSaveRoom} className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-3 text-sm">
+            <h3 className="font-bold text-slate-100">编辑【{editingRoom.name}】实测尺寸 (mm)</h3>
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                ["length_mm", "房间长度 (mm)"],
+                ["width_mm", "房间宽度 (mm)"],
+                ["ceiling_height_mm", "吊顶后净高 (mm)"],
+                ["slot_width_mm", "预留位宽度 (mm)"],
+                ["slot_depth_mm", "预留位进深 (mm)"],
+                ["door_width_mm", "门洞净宽 (mm)"],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <label className="block text-xs text-slate-300 mb-1">{label}</label>
+                  <input
+                    type="number"
+                    value={editingRoom.dimensions?.[key] || ""}
+                    onChange={(e) =>
+                      setEditingRoom({
+                        ...editingRoom,
+                        dimensions: { ...editingRoom.dimensions, [key]: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5"
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingRoom(null)} className="px-3 py-1.5 text-slate-400">
+                取消
+              </button>
+              <button type="submit" className="px-4 py-1.5 rounded-lg sci-btn-primary text-xs">
+                保存并重算防呆
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

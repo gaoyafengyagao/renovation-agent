@@ -1,0 +1,153 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from ..models import ApplianceItem, KnowledgeDoc, Project, Room
+from ..schemas import (
+    KnowledgeDocCreate,
+    KnowledgeDocOut,
+    ProjectCreate,
+    ProjectOut,
+    ProjectUpdate,
+    RoomCreate,
+    RoomOut,
+    RoomUpdate,
+)
+from ..services.auth import require_owner, sanitize_project_out
+from ..services.dimension_checker import check_appliance_dimensions
+from ..services.knowledge_base import retrieve_relevant_knowledge, seed_builtin_knowledge
+from ..services.template_seeder import seed_project_template
+
+router = APIRouter(prefix="/api", tags=["projects"])
+
+
+@router.get("/projects", response_model=list[ProjectOut])
+def list_projects(db: Session = Depends(get_db)):
+    return [sanitize_project_out(p) for p in db.query(Project).order_by(Project.id.asc()).all()]
+
+
+@router.post("/projects", response_model=ProjectOut)
+def create_project(
+    payload: ProjectCreate,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = Project(**payload.model_dump())
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    seed_project_template(db, project)
+    db.refresh(project)
+    return sanitize_project_out(project)
+
+
+@router.get("/projects/{project_id}", response_model=ProjectOut)
+def get_project(project_id: int, db: Session = Depends(get_db)):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return sanitize_project_out(project)
+
+
+@router.patch("/projects/{project_id}", response_model=ProjectOut)
+def update_project(
+    project_id: int,
+    payload: ProjectUpdate,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "ai_config" in updates and isinstance(updates["ai_config"], dict):
+        merged_ai = dict(project.ai_config or {})
+        incoming_ai = updates.pop("ai_config")
+        for k, v in incoming_ai.items():
+            if k in ("gemini_api_key", "openai_api_key"):
+                if str(v or "").strip():
+                    merged_ai[k] = str(v).strip()
+            elif k == "clear_gemini_key" and v:
+                merged_ai["gemini_api_key"] = ""
+            elif k == "clear_openai_key" and v:
+                merged_ai["openai_api_key"] = ""
+            elif k not in ("gemini_api_key_masked", "openai_api_key_masked", "has_gemini_key", "has_openai_key"):
+                merged_ai[k] = v
+        project.ai_config = merged_ai
+
+    for k, v in updates.items():
+        setattr(project, k, v)
+    db.commit()
+    db.refresh(project)
+    return sanitize_project_out(project)
+
+
+@router.get("/projects/{project_id}/rooms", response_model=list[RoomOut])
+def list_rooms(project_id: int, db: Session = Depends(get_db)):
+    return db.query(Room).filter(Room.project_id == project_id).order_by(Room.id.asc()).all()
+
+
+@router.post("/projects/{project_id}/rooms", response_model=RoomOut)
+def create_room(
+    project_id: int,
+    payload: RoomCreate,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    room = Room(project_id=project_id, **payload.model_dump())
+    db.add(room)
+    db.commit()
+    db.refresh(room)
+    return room
+
+
+@router.patch("/rooms/{room_id}", response_model=RoomOut)
+def update_room(
+    room_id: int,
+    payload: RoomUpdate,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    room = db.query(Room).filter(Room.id == room_id).first()
+    if not room:
+        raise HTTPException(status_code=404, detail="Room not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(room, k, v)
+    db.flush()
+
+    # Re-evaluate dimension checks for appliances placed in this room
+    items = db.query(ApplianceItem).filter(ApplianceItem.room_id == room.id).all()
+    for item in items:
+        item.dimension_check_result = check_appliance_dimensions(
+            item.name, item.dimensions or {}, room.name, room.dimensions or {}
+        )
+    db.commit()
+    db.refresh(room)
+    return room
+
+
+@router.get("/projects/{project_id}/knowledge", response_model=list[KnowledgeDocOut])
+def list_knowledge(project_id: int, q: str = "", db: Session = Depends(get_db)):
+    seed_builtin_knowledge(db)
+    if q.strip():
+        return retrieve_relevant_knowledge(db, project_id, q.strip(), top_k=10)
+    return (
+        db.query(KnowledgeDoc)
+        .filter((KnowledgeDoc.project_id.is_(None)) | (KnowledgeDoc.project_id == project_id))
+        .order_by(KnowledgeDoc.id.asc())
+        .all()
+    )
+
+
+@router.post("/projects/{project_id}/knowledge", response_model=KnowledgeDocOut)
+def add_knowledge_doc(
+    project_id: int,
+    payload: KnowledgeDocCreate,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    doc = KnowledgeDoc(project_id=project_id, **payload.model_dump())
+    db.add(doc)
+    db.commit()
+    db.refresh(doc)
+    return doc

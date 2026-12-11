@@ -1,0 +1,283 @@
+from datetime import datetime, timezone
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from ..models import (
+    BudgetItem,
+    Inspection,
+    MaterialPriceItem,
+    Project,
+    RectificationIssue,
+    Room,
+    Task,
+)
+from ..services.finance_rollup import normalize_category
+from ..schemas import (
+    InspectionOut,
+    QuickNoteRequest,
+    RectificationCreate,
+    RectificationOut,
+    RectificationUpdate,
+)
+from ..services.ai_adapter import analyze_inspection_images, parse_quick_note
+from ..services.dag_engine import evaluate_alerts_and_milestones
+from ..services.knowledge_base import retrieve_relevant_knowledge
+from ..services.storage import resolve_upload_path, save_upload_file
+
+router = APIRouter(prefix="/api", tags=["inspections"])
+
+
+@router.get("/projects/{project_id}/inspections", response_model=list[InspectionOut])
+def list_inspections(project_id: int, db: Session = Depends(get_db)):
+    return (
+        db.query(Inspection)
+        .filter(Inspection.project_id == project_id)
+        .order_by(Inspection.created_at.desc())
+        .all()
+    )
+
+
+@router.post("/projects/{project_id}/inspections/analyze", response_model=dict)
+async def analyze_site_inspection(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    task_id: int | None = Form(default=None),
+    room_id: int | None = Form(default=None),
+    user_note: str = Form(default=""),
+    auto_create_issues: bool = Form(default=True),
+    files: list[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    room = db.query(Room).filter(Room.id == room_id).first() if room_id else None
+    task = db.query(Task).filter(Task.id == task_id).first() if task_id else None
+
+    saved_urls: list[str] = []
+    image_paths = []
+    for f in files:
+        if f.filename:
+            url = await save_upload_file(f, "inspections")
+            saved_urls.append(url)
+            p = resolve_upload_path(url)
+            if p:
+                image_paths.append(p)
+
+    kb_query = f"{task.stage if task else ''} {task.title if task else ''} {user_note}"
+    kb_docs = retrieve_relevant_knowledge(db, project_id, kb_query, top_k=2)
+    snippets = [f"【{d.title}】\n{d.content}" for d in kb_docs]
+
+    ai_result = analyze_inspection_images(
+        project.ai_config,
+        room.name if room else "",
+        task.title if task else "",
+        task.stage if task else "",
+        user_note,
+        snippets,
+        image_paths,
+    )
+
+    inspection = Inspection(
+        project_id=project_id,
+        task_id=task.id if task else None,
+        room_id=room.id if room else None,
+        image_urls=saved_urls,
+        user_note=user_note,
+        ai_risk_level=ai_result.get("risk_level", "medium"),
+        ai_summary=ai_result.get("summary", ""),
+        ai_findings=ai_result.get("findings", []),
+        generated_reply_script=ai_result.get("reply_script", ""),
+    )
+    db.add(inspection)
+    db.flush()
+
+    created_issues: list[RectificationIssue] = []
+    if auto_create_issues:
+        for finding in ai_result.get("findings", []):
+            sev = finding.get("severity", "medium")
+            if sev in ("high", "medium"):
+                issue = RectificationIssue(
+                    project_id=project_id,
+                    task_id=task.id if task else None,
+                    room_id=room.id if room else None,
+                    inspection_id=inspection.id,
+                    title=finding.get("title", "现场巡检隐患"),
+                    severity=sev,
+                    description=f"{finding.get('location_hint', '')}：{finding.get('standard_ref', '')}".strip("："),
+                    suggestion=finding.get("suggestion", ""),
+                    status="open",
+                    before_images=saved_urls,
+                )
+                db.add(issue)
+                created_issues.append(issue)
+
+    db.commit()
+    db.refresh(inspection)
+    for ci in created_issues:
+        db.refresh(ci)
+    evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
+
+    return {
+        "inspection": InspectionOut.model_validate(inspection),
+        "created_issues": [RectificationOut.model_validate(ci) for ci in created_issues],
+        "provider_used": ai_result.get("provider_used", "demo_fallback"),
+    }
+
+
+@router.post("/projects/{project_id}/quick-note", response_model=dict)
+def quick_note_parse_or_commit(
+    project_id: int,
+    payload: QuickNoteRequest,
+    background_tasks: BackgroundTasks,
+    commit: bool = False,
+    target: str = "auto",
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    rooms = [{"id": r.id, "name": r.name} for r in db.query(Room).filter(Room.project_id == project_id).all()]
+    tasks = [
+        {"id": t.id, "stage": t.stage, "title": t.title}
+        for t in db.query(Task).filter(Task.project_id == project_id).order_by(Task.order_index.asc()).all()
+    ]
+    parsed = parse_quick_note(project.ai_config, payload.text, rooms, tasks)
+
+    committed_record = None
+    if commit:
+        action = parsed.get("action_type", "task_note")
+        if action == "expense":
+            amount = float(parsed.get("amount") or 0)
+            cat = parsed.get("category") or "主材"
+            title = parsed.get("title") or payload.text[:24]
+            if target == "material":
+                norm_cat = normalize_category(cat)
+                mat = MaterialPriceItem(
+                    project_id=project_id,
+                    room_id=parsed.get("room_id"),
+                    category=norm_cat,
+                    compare_group=title,
+                    name=title,
+                    unit="项",
+                    quantity=1.0,
+                    unit_price=amount,
+                    extra_fee=0.0,
+                    total_price=amount,
+                    paid_amount=amount,
+                    status="已结清" if amount > 0 else "已定未付",
+                    included_in_budget=True,
+                    notes=parsed.get("description") or payload.text,
+                )
+                db.add(mat)
+                db.commit()
+                db.refresh(mat)
+                committed_record = {"type": "material_item", "id": mat.id}
+            else:
+                b = BudgetItem(
+                    project_id=project_id,
+                    category=cat,
+                    item_name=title,
+                    budget_amount=amount,
+                    contract_amount=amount,
+                    paid_amount=amount,
+                    notes=parsed.get("description") or payload.text,
+                )
+                db.add(b)
+                db.commit()
+                db.refresh(b)
+                committed_record = {"type": "budget_item", "id": b.id}
+        else:
+            issue = RectificationIssue(
+                project_id=project_id,
+                room_id=parsed.get("room_id"),
+                task_id=parsed.get("task_id"),
+                title=parsed.get("title") or payload.text[:28],
+                severity=parsed.get("severity") or "medium",
+                description=parsed.get("description") or payload.text,
+                suggestion="现场速记转入待办，请跟进确认。",
+                before_images=payload.image_urls,
+                status="open",
+            )
+            db.add(issue)
+            db.commit()
+            db.refresh(issue)
+            evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
+            committed_record = {"type": "rectification_issue", "id": issue.id}
+
+    return {"parsed": parsed, "committed": committed_record}
+
+
+@router.get("/projects/{project_id}/rectifications", response_model=list[RectificationOut])
+def list_rectifications(project_id: int, db: Session = Depends(get_db)):
+    return (
+        db.query(RectificationIssue)
+        .filter(RectificationIssue.project_id == project_id)
+        .order_by(RectificationIssue.created_at.desc())
+        .all()
+    )
+
+
+@router.post("/projects/{project_id}/rectifications", response_model=RectificationOut)
+def create_rectification(
+    project_id: int,
+    payload: RectificationCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    issue = RectificationIssue(project_id=project_id, **payload.model_dump())
+    db.add(issue)
+    db.commit()
+    db.refresh(issue)
+    evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
+    return issue
+
+
+@router.post("/rectifications/{issue_id}/verify", response_model=RectificationOut)
+async def verify_and_close_rectification(
+    issue_id: int,
+    background_tasks: BackgroundTasks,
+    status: str = Form(default="closed"),
+    files: list[UploadFile] = File(default=[]),
+    db: Session = Depends(get_db),
+):
+    issue = db.query(RectificationIssue).filter(RectificationIssue.id == issue_id).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+
+    verify_urls = list(issue.verify_images or [])
+    for f in files:
+        if f.filename:
+            verify_urls.append(await save_upload_file(f, "verify"))
+
+    issue.verify_images = verify_urls
+    issue.status = status
+    if status == "closed":
+        issue.closed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(issue)
+    evaluate_alerts_and_milestones(db, issue.project_id, background_tasks=background_tasks)
+    return issue
+
+
+@router.patch("/rectifications/{issue_id}", response_model=RectificationOut)
+def update_rectification(
+    issue_id: int,
+    payload: RectificationUpdate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    issue = db.query(RectificationIssue).filter(RectificationIssue.id == issue_id).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(issue, k, v)
+    if issue.status == "closed" and not issue.closed_at:
+        issue.closed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(issue)
+    evaluate_alerts_and_milestones(db, issue.project_id, background_tasks=background_tasks)
+    return issue

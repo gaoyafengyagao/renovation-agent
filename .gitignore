@@ -1,0 +1,29 @@
+# Python & Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+.env
+backend/.env
+backend/data/
+auth.json
+
+# Node & Next.js Frontend
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+.env*.local
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

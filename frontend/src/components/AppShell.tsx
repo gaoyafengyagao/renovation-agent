@@ -1,0 +1,606 @@
+"use client";
+
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Camera,
+  CheckSquare,
+  Cpu,
+  FileImage,
+  FolderLock,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  MoreHorizontal,
+  Plus,
+  Refrigerator,
+  Settings,
+  Tags,
+  Wallet,
+  X,
+} from "lucide-react";
+import { api, getActiveProjectId, setActiveProjectId, setAuthToken } from "@/lib/api";
+import type { AuthStatus, Project } from "@/lib/types";
+
+interface ProjectContextValue {
+  projects: Project[];
+  activeProject: Project | null;
+  selectProject: (id: number) => void;
+  reloadProjects: () => Promise<void>;
+  loading: boolean;
+  userRole: "owner" | "member" | null;
+  authEnabled: boolean;
+}
+
+const ProjectContext = createContext<ProjectContextValue>({
+  projects: [],
+  activeProject: null,
+  selectProject: () => {},
+  reloadProjects: async () => {},
+  loading: true,
+  userRole: "owner",
+  authEnabled: false,
+});
+
+export function useProject() {
+  return useContext(ProjectContext);
+}
+
+const NAV_ITEMS = [
+  { href: "/", label: "总览提醒", mobileLabel: "总览", icon: LayoutDashboard },
+  { href: "/tasks", label: "施工台账", mobileLabel: "施工", icon: CheckSquare },
+  { href: "/inspect", label: "现场巡检", mobileLabel: "巡检", icon: Camera },
+  { href: "/documents", label: "图纸资料", mobileLabel: "图纸", icon: FileImage },
+  { href: "/materials", label: "材料价格", mobileLabel: "价格", icon: Tags },
+  { href: "/appliances", label: "买装防呆", mobileLabel: "采买", icon: Refrigerator },
+  { href: "/hidden-works", label: "隐蔽档案", mobileLabel: "隐蔽", icon: FolderLock },
+  { href: "/budget", label: "资金审价", mobileLabel: "资金", icon: Wallet },
+  { href: "/settings", label: "档案设置", mobileLabel: "设置", icon: Settings },
+];
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeId, setActiveId] = useState<number>(1);
+  const [loading, setLoading] = useState(true);
+  const [showCreate, setShowCreate] = useState(false);
+  const [showMobileMore, setShowMobileMore] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [passcodeInput, setPasscodeInput] = useState("");
+  const [authError, setAuthError] = useState("");
+
+  const [newForm, setNewForm] = useState({
+    name: "",
+    city: "上海",
+    area_sqm: 95,
+    house_type: "毛坯新房",
+    renovation_mode: "半包",
+    current_phase: "量房设计中",
+    total_budget: 220000,
+    has_central_ac: false,
+    has_fresh_air: false,
+    has_floor_heating: false,
+    has_custom_cabinets: true,
+    has_balcony_window: true,
+  });
+
+  const isSharePage = pathname?.startsWith("/share/");
+
+  const reloadProjects = useCallback(async () => {
+    try {
+      const auth = await api.get<AuthStatus>("/api/auth/status");
+      setAuthStatus(auth);
+      if (auth.auth_enabled && !auth.authenticated) {
+        setProjects([]);
+        return;
+      }
+      const list = await api.get<Project[]>("/api/projects");
+      setProjects(list);
+      const saved = getActiveProjectId();
+      const matched = list.find((p) => p.id === saved) || list[0];
+      if (matched) {
+        setActiveId(matched.id);
+        setActiveProjectId(matched.id);
+      }
+    } catch {
+      // handled via unauthorized event or error state
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSharePage) {
+      reloadProjects();
+    } else {
+      setLoading(false);
+    }
+  }, [isSharePage, reloadProjects]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setAuthToken("");
+      setAuthStatus((prev) => ({
+        auth_enabled: true,
+        authenticated: false,
+        role: null,
+        has_member_passcode: prev?.has_member_passcode || false,
+      }));
+    };
+    window.addEventListener("renovation:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("renovation:unauthorized", onUnauthorized);
+  }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    try {
+      const res = await api.post<{ access_token: string; role: "owner" | "member"; auth_enabled: boolean }>(
+        "/api/auth/login",
+        { passcode: passcodeInput }
+      );
+      setAuthToken(res.access_token);
+      setPasscodeInput("");
+      await reloadProjects();
+    } catch (err) {
+      setAuthError((err as Error).message);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.post("/api/auth/logout");
+    } catch {
+      // ignore logout error
+    }
+    setAuthToken("");
+    await reloadProjects();
+  };
+
+  const selectProject = (id: number) => {
+    setActiveId(id);
+    setActiveProjectId(id);
+  };
+
+  const activeProject = projects.find((p) => p.id === activeId) || projects[0] || null;
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newForm.name.trim()) return;
+    const created = await api.post<Project>("/api/projects", {
+      name: newForm.name.trim(),
+      city: newForm.city,
+      area_sqm: Number(newForm.area_sqm),
+      house_type: newForm.house_type,
+      renovation_mode: newForm.renovation_mode,
+      current_phase: newForm.current_phase,
+      total_budget: Number(newForm.total_budget),
+      config_flags: {
+        has_central_ac: newForm.has_central_ac,
+        has_fresh_air: newForm.has_fresh_air,
+        has_floor_heating: newForm.has_floor_heating,
+        has_custom_cabinets: newForm.has_custom_cabinets,
+        has_balcony_window: newForm.has_balcony_window,
+        has_smart_home: true,
+        has_water_purifier: true,
+      },
+    });
+    setShowCreate(false);
+    setNewForm((prev) => ({ ...prev, name: "" }));
+    await reloadProjects();
+    selectProject(created.id);
+  };
+
+  if (isSharePage) {
+    return <div className="min-h-screen">{children}</div>;
+  }
+
+  if (authStatus?.auth_enabled && !authStatus.authenticated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <form
+          onSubmit={handleLogin}
+          className="sci-panel rounded-2xl max-w-sm w-full p-6 space-y-5 relative overflow-hidden"
+        >
+          <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent" />
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-cyan-500/25 to-indigo-500/25 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.25)]">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-[10px] font-mono tracking-widest text-cyan-400/80 uppercase">
+                SECURITY GATEWAY // AUTH
+              </div>
+              <h1 className="font-bold text-slate-100">智装终端 · 口令解锁</h1>
+              <p className="text-xs text-slate-400">请输入主理人或家庭成员访问口令</p>
+            </div>
+          </div>
+          <input
+            type="password"
+            required
+            autoFocus
+            value={passcodeInput}
+            onChange={(e) => setPasscodeInput(e.target.value)}
+            placeholder="输入访问口令"
+            className="w-full border rounded-xl px-3.5 py-2.5 text-sm"
+          />
+          {authError && <div className="text-xs text-rose-400">{authError}</div>}
+          <button type="submit" className="w-full py-2.5 rounded-xl sci-btn-primary text-sm">
+            验证进入智控台
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const isOwner = !authStatus?.auth_enabled || authStatus.role === "owner";
+
+  return (
+    <ProjectContext.Provider
+      value={{
+        projects,
+        activeProject,
+        selectProject,
+        reloadProjects,
+        loading,
+        userRole: authStatus?.role ?? "owner",
+        authEnabled: Boolean(authStatus?.auth_enabled),
+      }}
+    >
+      <div className="min-h-screen flex flex-col md:flex-row">
+        {/* PC Sidebar */}
+        <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#070d1d]/90 backdrop-blur-xl border-r border-cyan-500/20 z-30 shadow-[4px_0_30px_rgba(0,0,0,0.45)]">
+          <div className="p-4 border-b border-cyan-500/15 flex items-center gap-3 relative">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.22)]">
+              <Cpu className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-bold text-slate-100 leading-tight tracking-wide flex items-center gap-1.5">
+                智装管家
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/30">
+                  AI
+                </span>
+              </div>
+              <div className="text-[11px] text-cyan-400/80 flex items-center gap-1.5 mt-0.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+                NEURAL HUD ONLINE
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3 border-b border-cyan-500/15">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                ACTIVE PROJECT
+              </span>
+              {isOwner && (
+                <button
+                  onClick={() => setShowCreate(true)}
+                  className="text-xs text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 新建
+                </button>
+              )}
+            </div>
+            <select
+              value={activeProject?.id || ""}
+              onChange={(e) => selectProject(Number(e.target.value))}
+              className="w-full text-sm border rounded-lg px-2.5 py-1.5 text-slate-100"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            {activeProject && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
+                <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25 font-medium">
+                  {activeProject.renovation_mode}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 tabular-nums">
+                  {activeProject.area_sqm}㎡
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
+                  {activeProject.current_phase}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                    active
+                      ? "bg-gradient-to-r from-cyan-500/20 to-indigo-500/15 text-cyan-200 border border-cyan-400/35 shadow-[0_0_18px_rgba(34,211,238,0.16)]"
+                      : "text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-100 border border-transparent"
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cyan-300" : ""}`} />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          <div className="p-3 border-t border-cyan-500/15 text-[11px] text-slate-400 flex items-center justify-between">
+            <span className="font-mono tracking-wide text-cyan-400/75">
+              {authStatus?.auth_enabled
+                ? authStatus.role === "owner"
+                  ? "OWNER // 主理人"
+                  : "MEMBER // 成员"
+                : "API-FIRST · HUD v2"}
+            </span>
+            {authStatus?.auth_enabled && (
+              <button
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-400"
+                title="锁定退出"
+              >
+                <LogOut className="w-3.5 h-3.5" /> 锁定
+              </button>
+            )}
+          </div>
+        </aside>
+
+        {/* Mobile Top Header */}
+        <header className="md:hidden sticky top-0 z-20 bg-[#070d1d]/90 backdrop-blur-xl border-b border-cyan-500/20 px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0">
+              <Cpu className="w-4 h-4" />
+            </div>
+            <select
+              value={activeProject?.id || ""}
+              onChange={(e) => selectProject(Number(e.target.value))}
+              className="text-sm font-semibold text-slate-100 bg-transparent border-0 truncate max-w-[180px] focus:outline-none"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/settings"
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-cyan-500/15"
+              title="档案设置"
+            >
+              <Settings className="w-4 h-4" />
+            </Link>
+            {isOwner && (
+              <button
+                onClick={() => setShowCreate(true)}
+                className="text-xs px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-medium"
+              >
+                + 新项目
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="flex-1 md:pl-64 min-w-0">
+          <div className="max-w-6xl mx-auto p-4 md:p-6">{children}</div>
+        </main>
+
+        {/* Mobile Bottom Tab Bar */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#070d1d]/95 backdrop-blur-xl border-t border-cyan-500/20 grid grid-cols-6 py-1.5 px-1">
+          {NAV_ITEMS.slice(0, 5).map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => setShowMobileMore(false)}
+                className={`flex flex-col items-center justify-center py-1 rounded-lg text-[11px] font-medium ${
+                  active
+                    ? "text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.55)]"
+                    : "text-slate-400"
+                }`}
+              >
+                <Icon className={`w-5 h-5 mb-0.5 ${active ? "stroke-[2.3]" : ""}`} />
+                <span>{item.mobileLabel}</span>
+              </Link>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setShowMobileMore((v) => !v)}
+            className={`flex flex-col items-center justify-center py-1 rounded-lg text-[11px] font-medium ${
+              showMobileMore || NAV_ITEMS.slice(5).some((i) => i.href === pathname)
+                ? "text-cyan-300"
+                : "text-slate-400"
+            }`}
+          >
+            <MoreHorizontal className="w-5 h-5 mb-0.5" />
+            <span>更多</span>
+          </button>
+        </nav>
+
+        {/* Mobile More Drawer */}
+        {showMobileMore && (
+          <div
+            className="md:hidden fixed inset-0 z-20 bg-black/65 backdrop-blur-sm flex items-end pb-16"
+            onClick={() => setShowMobileMore(false)}
+          >
+            <div
+              className="w-full bg-[#0b1426] rounded-t-2xl p-4 grid grid-cols-4 gap-3 shadow-2xl border-t border-cyan-500/30"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {NAV_ITEMS.slice(5).map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setShowMobileMore(false)}
+                    className={`flex flex-col items-center justify-center p-3 rounded-xl text-xs font-medium border ${
+                      active
+                        ? "bg-cyan-500/15 border-cyan-400/40 text-cyan-200"
+                        : "bg-[#070d1d] border-slate-700/60 text-slate-300"
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 mb-1.5" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Create Project Modal */}
+      {showCreate && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateProject}
+            className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-100">初始化房屋智能档案</h3>
+              <button type="button" onClick={() => setShowCreate(false)} className="text-slate-400 hover:text-cyan-300">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              系统将根据您的房型、装修模式与设备配置，自动裁剪半包施工 DAG 模板、采购倒计时与验收清单。
+            </p>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">项目名称</label>
+                <input
+                  required
+                  placeholder="例如：万科三居室半包装修"
+                  value={newForm.name}
+                  onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">城市</label>
+                  <input
+                    value={newForm.city}
+                    onChange={(e) => setNewForm({ ...newForm, city: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">建筑面积 (㎡)</label>
+                  <input
+                    type="number"
+                    value={newForm.area_sqm}
+                    onChange={(e) => setNewForm({ ...newForm, area_sqm: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">房屋类型</label>
+                  <select
+                    value={newForm.house_type}
+                    onChange={(e) => setNewForm({ ...newForm, house_type: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  >
+                    <option value="毛坯新房">毛坯新房</option>
+                    <option value="二手老房翻新">二手老房翻新</option>
+                    <option value="精装微改">精装微改</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">装修模式</label>
+                  <select
+                    value={newForm.renovation_mode}
+                    onChange={(e) => setNewForm({ ...newForm, renovation_mode: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  >
+                    <option value="半包">半包</option>
+                    <option value="清包">清包</option>
+                    <option value="全包">全包</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">总预算（元）</label>
+                <input
+                  type="number"
+                  value={newForm.total_budget}
+                  onChange={(e) => setNewForm({ ...newForm, total_budget: Number(e.target.value) })}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div className="pt-1 space-y-2">
+                <span className="block text-slate-300 font-medium">关键系统开关（动态裁剪施工流）</span>
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={newForm.has_central_ac}
+                    onChange={(e) => setNewForm({ ...newForm, has_central_ac: e.target.checked })}
+                  />
+                  安装中央空调 / 风管机
+                </label>
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={newForm.has_fresh_air}
+                    onChange={(e) => setNewForm({ ...newForm, has_fresh_air: e.target.checked })}
+                  />
+                  安装新风系统
+                </label>
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={newForm.has_floor_heating}
+                    onChange={(e) => setNewForm({ ...newForm, has_floor_heating: e.target.checked })}
+                  />
+                  安装全屋地暖
+                </label>
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={newForm.has_custom_cabinets}
+                    onChange={(e) => setNewForm({ ...newForm, has_custom_cabinets: e.target.checked })}
+                  />
+                  做橱柜及全屋定制
+                </label>
+                <label className="flex items-center gap-2 text-slate-400">
+                  <input
+                    type="checkbox"
+                    checked={newForm.has_balcony_window}
+                    onChange={(e) => setNewForm({ ...newForm, has_balcony_window: e.target.checked })}
+                  />
+                  封阳台封窗（纳入半包前置DAG）
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-lg text-sm sci-btn-primary">
+                创建并生成方案
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </ProjectContext.Provider>
+  );
+}
