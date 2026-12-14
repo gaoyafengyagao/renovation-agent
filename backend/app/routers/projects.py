@@ -1,9 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import ApplianceItem, KnowledgeDoc, Project, Room
 from ..schemas import (
+    AiModelSyncRequest,
+    AiUsageLogOut,
     KnowledgeDocCreate,
     KnowledgeDocOut,
     ProjectCreate,
@@ -13,7 +16,9 @@ from ..schemas import (
     RoomOut,
     RoomUpdate,
 )
+from ..services.ai_adapter import get_ai_usage_summary, sync_provider_models
 from ..services.auth import require_owner, sanitize_project_out
+from ..services.dag_engine import evaluate_alerts_and_milestones, recalculate_schedule
 from ..services.dimension_checker import check_appliance_dimensions
 from ..services.knowledge_base import retrieve_relevant_knowledge, seed_builtin_knowledge
 from ..services.template_seeder import seed_project_template
@@ -75,11 +80,67 @@ def update_project(
                 merged_ai[k] = v
         project.ai_config = merged_ai
 
+    start_date_changed = "start_date" in updates and updates["start_date"] != project.start_date
     for k, v in updates.items():
         setattr(project, k, v)
     db.commit()
+    if start_date_changed:
+        recalculate_schedule(db, project_id)
+        evaluate_alerts_and_milestones(db, project_id)
     db.refresh(project)
     return sanitize_project_out(project)
+
+
+@router.delete("/projects/{project_id}")
+def delete_project(
+    project_id: int,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    total_projects = db.query(Project).count()
+    if total_projects <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="至少保留一个房屋项目档案，可先新建后再删除当前项目",
+        )
+    db.execute(delete(Project).where(Project.id == project_id))
+    db.commit()
+    return {"ok": True, "deleted_id": project_id}
+
+
+@router.post("/projects/{project_id}/ai-models/sync", response_model=dict)
+def sync_project_ai_models(
+    project_id: int,
+    payload: AiModelSyncRequest,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    res = sync_provider_models(project.ai_config, payload.model_dump(exclude_none=True))
+    if res["source"] == "live" and res["models"]:
+        merged_ai = dict(project.ai_config or {})
+        if res["provider"] == "gemini":
+            merged_ai["synced_gemini_models"] = res["models"]
+        elif res["provider"] == "openai_compatible":
+            merged_ai["synced_openai_models"] = res["models"]
+        project.ai_config = merged_ai
+        db.commit()
+    return res
+
+
+@router.get("/projects/{project_id}/ai-usage", response_model=dict)
+def get_project_ai_usage(project_id: int, db: Session = Depends(get_db)):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    summary = get_ai_usage_summary(db, project_id, project.ai_config)
+    summary["recent_logs"] = [AiUsageLogOut.model_validate(log) for log in summary["recent_logs"]]
+    return summary
 
 
 @router.get("/projects/{project_id}/rooms", response_model=list[RoomOut])

@@ -297,7 +297,15 @@ async def create_quote_audit(
         if p:
             image_paths.append(p)
 
-    res = audit_quote(project.ai_config, project.area_sqm, project.renovation_mode, raw_text, image_paths)
+    res = audit_quote(
+        project.ai_config,
+        project.area_sqm,
+        project.renovation_mode,
+        raw_text,
+        image_paths,
+        db=db,
+        project_id=project_id,
+    )
     audit = QuoteAudit(
         project_id=project_id,
         title=title,

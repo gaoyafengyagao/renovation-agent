@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .database import SessionLocal, get_db, init_db
 from .models import Project, RectificationIssue, ShareLink
-from .routers import appliances, auth, budget, documents, hidden_works, inspections, materials, notifications, projects, tasks
+from .routers import appliances, auth, budget, documents, hidden_works, ideas, inspections, materials, notifications, projects, tasks
 from .services.auth import (
     extract_bearer_or_cookie,
     is_auth_enabled,
@@ -130,6 +130,7 @@ app.include_router(hidden_works.router, dependencies=_auth_deps)
 app.include_router(budget.router, dependencies=_auth_deps)
 app.include_router(documents.router, dependencies=_auth_deps)
 app.include_router(materials.router, dependencies=_auth_deps)
+app.include_router(ideas.router, dependencies=_auth_deps)
 app.include_router(notifications.router, dependencies=_auth_deps)
 
 

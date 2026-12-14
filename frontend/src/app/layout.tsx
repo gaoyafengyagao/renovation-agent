@@ -2,10 +2,12 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 
+const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").trim().replace(/\/+$/, "");
+
 export const metadata: Metadata = {
   title: "智装管家 · AI 空间智控终端",
   description: "科幻级家装全周期智能指挥台：DAG 排期推理、尺寸防呆与多模态视觉监理",
-  manifest: "/manifest.json",
+  manifest: `${basePath}/manifest.json`,
 };
 
 export const viewport: Viewport = {

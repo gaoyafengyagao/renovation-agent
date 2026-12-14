@@ -11,6 +11,7 @@ from ..models import (
     PaymentMilestone,
     Project,
     RectificationIssue,
+    RenovationIdea,
     Task,
     TaskDependency,
 )
@@ -212,15 +213,33 @@ def evaluate_alerts_and_milestones(
                 )
 
     # 3. Upcoming task briefing (tasks ready or starting within 2 days)
+    adopted_ideas = (
+        db.query(RenovationIdea)
+        .filter(
+            RenovationIdea.project_id == project_id,
+            RenovationIdea.status == "决定采用",
+            RenovationIdea.linked_task_id.isnot(None),
+        )
+        .all()
+    )
+    ideas_by_task: dict[int, list[RenovationIdea]] = defaultdict(list)
+    for idea in adopted_ideas:
+        if idea.linked_task_id:
+            ideas_by_task[idea.linked_task_id].append(idea)
+
     for t in tasks:
         if t.status in ("ready", "pending") and t.planned_start:
             days_to_start = (t.planned_start - today).days
             if 0 <= days_to_start <= 2:
+                idea_note = ""
+                if t.id in ideas_by_task:
+                    idea_titles = "、".join(i.title for i in ideas_by_task[t.id][:3])
+                    idea_note = f"\n💡 关联巧思提醒（别忘交底）：{idea_titles}"
                 _create_once(
                     notif_type="entry_briefing",
                     severity="info",
                     title=f"即将进场交底：{t.title}（预计 {t.planned_start.isoformat()}）",
-                    body=f"请提前核对材料清单并完成交底：{t.construction_notes or '按验收清单逐项交底'}",
+                    body=f"请提前核对材料清单并完成交底：{t.construction_notes or '按验收清单逐项交底'}{idea_note}",
                 )
 
     # 4. Hidden work archive reminder
@@ -297,6 +316,19 @@ def compose_daily_digest(db: Session, project_id: int, today: date | None = None
         lines.append(f"【待整改隐患】共 {len(open_issues)} 项（含高风险 {high_cnt} 项）")
     if blocked_ms:
         lines.append("【付款拦截】" + "、".join(m.title for m in blocked_ms))
+    active_ids = [t.id for t in active_tasks]
+    if active_ids:
+        active_ideas = (
+            db.query(RenovationIdea)
+            .filter(
+                RenovationIdea.project_id == project_id,
+                RenovationIdea.status == "决定采用",
+                RenovationIdea.linked_task_id.in_(active_ids),
+            )
+            .all()
+        )
+        if active_ideas:
+            lines.append("【待落地巧思】" + "；".join(i.title for i in active_ideas[:4]))
 
     if len(lines) == 1 and not force_send:
         return {"title": "", "body": "", "sent_channels": []}

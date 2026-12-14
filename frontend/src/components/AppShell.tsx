@@ -7,9 +7,11 @@ import {
   Camera,
   CheckSquare,
   Cpu,
+  Edit3,
   FileImage,
   FolderLock,
   LayoutDashboard,
+  Lightbulb,
   Lock,
   LogOut,
   MoreHorizontal,
@@ -17,6 +19,7 @@ import {
   Refrigerator,
   Settings,
   Tags,
+  Trash2,
   Wallet,
   X,
 } from "lucide-react";
@@ -54,6 +57,7 @@ const NAV_ITEMS = [
   { href: "/documents", label: "图纸资料", mobileLabel: "图纸", icon: FileImage },
   { href: "/materials", label: "材料价格", mobileLabel: "价格", icon: Tags },
   { href: "/appliances", label: "买装防呆", mobileLabel: "采买", icon: Refrigerator },
+  { href: "/ideas", label: "巧思灵感", mobileLabel: "巧思", icon: Lightbulb },
   { href: "/hidden-works", label: "隐蔽档案", mobileLabel: "隐蔽", icon: FolderLock },
   { href: "/budget", label: "资金审价", mobileLabel: "资金", icon: Wallet },
   { href: "/settings", label: "档案设置", mobileLabel: "设置", icon: Settings },
@@ -65,6 +69,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [activeId, setActiveId] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editForm, setEditForm] = useState({
+    name: "",
+    city: "",
+    area_sqm: 95,
+    house_type: "毛坯新房",
+    renovation_mode: "半包",
+    current_phase: "量房设计中",
+    start_date: "",
+    total_budget: 220000,
+  });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
+  const [projectActionError, setProjectActionError] = useState("");
   const [showMobileMore, setShowMobileMore] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [passcodeInput, setPasscodeInput] = useState("");
@@ -192,6 +210,69 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     selectProject(created.id);
   };
 
+  const openEditModal = (startInDelete = false) => {
+    if (!activeProject) return;
+    setEditForm({
+      name: activeProject.name || "",
+      city: activeProject.city || "",
+      area_sqm: activeProject.area_sqm || 0,
+      house_type: activeProject.house_type || "毛坯新房",
+      renovation_mode: activeProject.renovation_mode || "半包",
+      current_phase: activeProject.current_phase || "量房设计中",
+      start_date: activeProject.start_date || "",
+      total_budget: activeProject.total_budget || 0,
+    });
+    setConfirmDelete(startInDelete);
+    setProjectActionError("");
+    setShowEditModal(true);
+  };
+
+  const handleUpdateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProject || !editForm.name.trim()) return;
+    setSavingProject(true);
+    setProjectActionError("");
+    try {
+      await api.patch<Project>(`/api/projects/${activeProject.id}`, {
+        name: editForm.name.trim(),
+        city: editForm.city.trim(),
+        area_sqm: Number(editForm.area_sqm) || 0,
+        house_type: editForm.house_type,
+        renovation_mode: editForm.renovation_mode,
+        current_phase: editForm.current_phase.trim() || "量房设计中",
+        start_date: editForm.start_date || undefined,
+        total_budget: Number(editForm.total_budget) || 0,
+      });
+      setShowEditModal(false);
+      await reloadProjects();
+    } catch (err) {
+      setProjectActionError(err instanceof Error ? err.message : "保存项目修改失败");
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
+  const handleDeleteProject = async () => {
+    if (!activeProject) return;
+    setSavingProject(true);
+    setProjectActionError("");
+    try {
+      const remaining = projects.filter((p) => p.id !== activeProject.id);
+      await api.delete<{ ok: boolean; deleted_id: number }>(`/api/projects/${activeProject.id}`);
+      if (remaining[0]) {
+        setActiveId(remaining[0].id);
+        setActiveProjectId(remaining[0].id);
+      }
+      setShowEditModal(false);
+      setConfirmDelete(false);
+      await reloadProjects();
+    } catch (err) {
+      setProjectActionError(err instanceof Error ? err.message : "删除项目失败");
+    } finally {
+      setSavingProject(false);
+    }
+  };
+
   if (isSharePage) {
     return <div className="min-h-screen">{children}</div>;
   }
@@ -270,17 +351,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="p-3 border-b border-cyan-500/15">
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center justify-between mb-1.5 gap-1">
               <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
                 ACTIVE PROJECT
               </span>
               {isOwner && (
-                <button
-                  onClick={() => setShowCreate(true)}
-                  className="text-xs text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
-                >
-                  <Plus className="w-3.5 h-3.5" /> 新建
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {activeProject && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(false)}
+                        title="编辑当前项目"
+                        className="p-1 rounded text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(true)}
+                        title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"}
+                        className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCreate(true)}
+                    className="text-xs text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新建
+                  </button>
+                </div>
               )}
             </div>
             <select
@@ -368,7 +472,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isOwner && activeProject && (
+              <button
+                type="button"
+                onClick={() => openEditModal(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:bg-cyan-500/15"
+                title="编辑或删除项目"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+            )}
             <Link
               href="/settings"
               className="p-1.5 rounded-lg text-slate-300 hover:bg-cyan-500/15"
@@ -378,6 +492,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
             {isOwner && (
               <button
+                type="button"
                 onClick={() => setShowCreate(true)}
                 className="text-xs px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-medium"
               >
@@ -597,6 +712,197 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button type="submit" className="px-4 py-2 rounded-lg text-sm sci-btn-primary">
                 创建并生成方案
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit / Delete Project Modal */}
+      {showEditModal && activeProject && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleUpdateProject}
+            className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-mono tracking-widest text-cyan-400/80 uppercase">
+                  ACTIVE PROJECT // MANAGE
+                </div>
+                <h3 className="text-lg font-bold text-slate-100">编辑当前项目档案</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEditModal(false);
+                  setConfirmDelete(false);
+                }}
+                className="text-slate-400 hover:text-cyan-300"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">项目名称</label>
+                <input
+                  required
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">城市</label>
+                  <input
+                    value={editForm.city}
+                    onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">建筑面积 (㎡)</label>
+                  <input
+                    type="number"
+                    value={editForm.area_sqm}
+                    onChange={(e) => setEditForm({ ...editForm, area_sqm: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">房屋类型</label>
+                  <select
+                    value={editForm.house_type}
+                    onChange={(e) => setEditForm({ ...editForm, house_type: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  >
+                    <option value="毛坯新房">毛坯新房</option>
+                    <option value="二手老房翻新">二手老房翻新</option>
+                    <option value="精装微改">精装微改</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">装修模式</label>
+                  <select
+                    value={editForm.renovation_mode}
+                    onChange={(e) => setEditForm({ ...editForm, renovation_mode: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  >
+                    <option value="半包">半包</option>
+                    <option value="清包">清包</option>
+                    <option value="全包">全包</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">当前阶段</label>
+                  <input
+                    value={editForm.current_phase}
+                    onChange={(e) => setEditForm({ ...editForm, current_phase: e.target.value })}
+                    placeholder="例如：水电改造中"
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">开工基准日</label>
+                  <input
+                    type="date"
+                    value={editForm.start_date}
+                    onChange={(e) => setEditForm({ ...editForm, start_date: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">总预算（元）</label>
+                <input
+                  type="number"
+                  value={editForm.total_budget}
+                  onChange={(e) => setEditForm({ ...editForm, total_budget: Number(e.target.value) })}
+                  className="w-full border rounded-lg px-3 py-2"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  调整开工基准日会自动重算各施工工序与采购倒计时排期。
+                </p>
+              </div>
+            </div>
+
+            {projectActionError && (
+              <div className="text-xs text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-lg px-3 py-2">
+                {projectActionError}
+              </div>
+            )}
+
+            {confirmDelete && (
+              <div className="rounded-xl bg-rose-950/50 border border-rose-500/40 p-3 space-y-2.5">
+                <div className="text-xs text-rose-200 leading-relaxed">
+                  确认删除项目「<span className="font-semibold text-white">{activeProject.name}</span>」？
+                  将级联删除该项目的施工任务、图纸、材料价格、巧思与审价记录且不可恢复。
+                </div>
+                {projects.length <= 1 ? (
+                  <div className="text-xs text-amber-300">
+                    系统需至少保留 1 个房屋项目档案，请先新建其他项目后再删除当前项目。
+                  </div>
+                ) : (
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={savingProject}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
+                    >
+                      先不删
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingProject}
+                      onClick={handleDeleteProject}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/25 border border-rose-400/50 text-rose-200 hover:bg-rose-500/35 disabled:opacity-50"
+                    >
+                      {savingProject ? "删除中..." : "确认彻底删除"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-2 border-t border-cyan-500/15">
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 border border-rose-500/25"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除项目
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEditModal(false);
+                    setConfirmDelete(false);
+                  }}
+                  className="px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProject}
+                  className="px-4 py-2 rounded-lg text-sm sci-btn-primary disabled:opacity-50"
+                >
+                  {savingProject ? "保存中..." : "保存修改"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

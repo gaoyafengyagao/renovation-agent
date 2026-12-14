@@ -460,3 +460,50 @@ class MaterialPriceOut(ORMModel):
     supplier: str
     notes: str
     created_at: datetime
+
+
+# --- Renovation Ideas (Inspiration & Clever Tricks) ---
+class RenovationIdeaUpdate(BaseModel):
+    room_id: int | None = None
+    linked_task_id: int | None = None
+    title: str | None = None
+    category: str | None = None
+    source: str | None = None
+    content: str | None = None
+    tags: list[str] | None = None
+    image_urls: list[str] | None = None
+    status: str | None = None
+
+
+class RenovationIdeaOut(ORMModel):
+    id: int
+    project_id: int
+    room_id: int | None
+    linked_task_id: int | None
+    title: str
+    category: str
+    source: str
+    content: str
+    tags: list
+    image_urls: list
+    status: str
+    created_at: datetime
+
+
+class AiModelSyncRequest(BaseModel):
+    provider: str | None = None
+    gemini_api_key: str | None = None
+    openai_base_url: str | None = None
+    openai_api_key: str | None = None
+
+
+class AiUsageLogOut(ORMModel):
+    id: int
+    project_id: int
+    feature: str
+    provider: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    created_at: datetime

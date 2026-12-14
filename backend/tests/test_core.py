@@ -431,3 +431,170 @@ def test_three_table_boundaries_and_dedup(tmp_path: Path, monkeypatch):
         )
         assert qn_mat.status_code == 200
         assert qn_mat.json()["committed"]["type"] == "material_item"
+
+        # 5. Renovation ideas: quick-note -> idea, upload with image, DAG briefing reminder, apply-to-task
+        qn_idea = client.post(
+            f"/api/projects/{pid}/quick-note?commit=true",
+            json={"text": "跟邻居聊天学到个巧思：主卫壁龛底部向外留坡度防积水"},
+        )
+        assert qn_idea.status_code == 200
+        assert qn_idea.json()["committed"]["type"] == "idea"
+
+        tasks_list = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+        first_ready = next(t for t in tasks_list if t["status"] == "ready")
+        idea_resp = client.post(
+            f"/api/projects/{pid}/ideas",
+            data={
+                "title": "过门石改通铺瓷砖加金属压条",
+                "category": "颜值细节",
+                "source": "设计师交流",
+                "linked_task_id": str(first_ready["id"]),
+                "content": "瓦工前确认通铺排版起点，避免多处拼接过门石。",
+                "tags": "瓷砖,通铺",
+                "status": "决定采用",
+            },
+            files={"files": ("idea.jpg", io.BytesIO(b"idea-jpeg"), "image/jpeg")},
+        )
+        assert idea_resp.status_code == 200
+        idea_id = idea_resp.json()["id"]
+        assert len(idea_resp.json()["image_urls"]) == 1
+
+        # Edit idea metadata, append image
+        edited_idea = client.patch(
+            f"/api/ideas/{idea_id}",
+            json={"title": "过门石改通铺瓷砖加极窄金属条", "category": "施工工艺", "tags": ["瓷砖", "通铺", "极窄收边"]},
+        )
+        assert edited_idea.status_code == 200
+        assert edited_idea.json()["title"] == "过门石改通铺瓷砖加极窄金属条"
+        assert edited_idea.json()["category"] == "施工工艺"
+
+        added_img = client.post(
+            f"/api/ideas/{idea_id}/images",
+            files={"files": ("idea2.jpg", io.BytesIO(b"idea2-jpeg"), "image/jpeg")},
+        )
+        assert added_img.status_code == 200
+        assert len(added_img.json()["image_urls"]) == 2
+
+        digest_with_idea = client.post(f"/api/projects/{pid}/daily-digest")
+        assert digest_with_idea.status_code == 200
+        assert "过门石改通铺瓷砖加极窄金属条" in digest_with_idea.json()["body"]
+
+        applied = client.post(f"/api/ideas/{idea_id}/apply-to-task")
+        assert applied.status_code == 200
+        assert applied.json()["idea"]["status"] == "已交底落地"
+
+        updated_task = next(
+            t for t in client.get(f"/api/projects/{pid}/tasks").json()["tasks"] if t["id"] == first_ready["id"]
+        )
+        assert "过门石改通铺瓷砖加极窄金属条" in updated_task["construction_notes"]
+
+        # 6. AI model sync (Gemini 4 presets) + token quota guard & usage log
+        sync_preset = client.post(
+            f"/api/projects/{pid}/ai-models/sync",
+            json={"provider": "gemini"},
+        )
+        assert sync_preset.status_code == 200
+        model_ids = [m["id"] for m in sync_preset.json()["models"]]
+        assert "gemini-4-carbon" in model_ids
+        assert "gemini-4-neon" in model_ids
+
+        # Configure quota limits
+        quota_patch = client.patch(
+            f"/api/projects/{pid}",
+            json={
+                "ai_config": {
+                    "provider": "gemini",
+                    "gemini_api_key": "AIzaFakeKey12345678",
+                    "gemini_model": "gemini-4-neon",
+                    "daily_token_limit": 1000,
+                    "monthly_token_limit": 5000,
+                    "daily_call_limit": 5,
+                    "max_output_tokens": 1024,
+                }
+            },
+        )
+        assert quota_patch.status_code == 200
+        assert quota_patch.json()["ai_config"]["daily_token_limit"] == 1000
+        assert quota_patch.json()["ai_config"]["gemini_model"] == "gemini-4-neon"
+
+        # Seed usage exceeding daily_token_limit -> quick-note must short-circuit to demo_fallback with quota notice
+        from app.models import AiUsageLog
+
+        with TestingSession() as s:
+            s.add(
+                AiUsageLog(
+                    project_id=pid,
+                    feature="inspection",
+                    provider="gemini",
+                    model="gemini-4-neon",
+                    prompt_tokens=800,
+                    completion_tokens=400,
+                    total_tokens=1200,
+                )
+            )
+            s.commit()
+
+        usage_res = client.get(f"/api/projects/{pid}/ai-usage")
+        assert usage_res.status_code == 200
+        assert usage_res.json()["today_tokens"] == 1200
+        assert usage_res.json()["limits"]["daily_token_limit"] == 1000
+
+        blocked_qn = client.post(
+            f"/api/projects/{pid}/quick-note?commit=false",
+            json={"text": "客厅地砖买了一批花了 3000 元"},
+        )
+        assert blocked_qn.status_code == 200
+        assert blocked_qn.json()["parsed"]["provider_used"] == "demo_fallback"
+        assert "上限" in blocked_qn.json()["parsed"]["fallback_reason"]
+
+        # 7. Active Project edit (with schedule recalculation) and cascade delete protection
+        second_res = client.post(
+            "/api/projects",
+            json={
+                "name": "待编辑与删除测试房",
+                "city": "武汉",
+                "area_sqm": 118.0,
+                "house_type": "毛坯新房",
+                "renovation_mode": "半包",
+                "current_phase": "量房设计中",
+                "start_date": "2026-04-01",
+                "total_budget": 180000.0,
+            },
+        )
+        assert second_res.status_code == 200
+        pid2 = second_res.json()["id"]
+        before_tasks = client.get(f"/api/projects/{pid2}/tasks").json()["tasks"]
+        assert len(before_tasks) >= 15
+        before_start = next(t["planned_start"] for t in before_tasks if t["code"] == "measure_design")
+
+        edit_res = client.patch(
+            f"/api/projects/{pid2}",
+            json={
+                "name": "武汉光谷新居（已更新）",
+                "current_phase": "水电改造中",
+                "total_budget": 245000.0,
+                "start_date": "2026-05-10",
+            },
+        )
+        assert edit_res.status_code == 200
+        assert edit_res.json()["name"] == "武汉光谷新居（已更新）"
+        assert edit_res.json()["current_phase"] == "水电改造中"
+        assert edit_res.json()["total_budget"] == 245000.0
+        after_tasks = client.get(f"/api/projects/{pid2}/tasks").json()["tasks"]
+        after_start = next(t["planned_start"] for t in after_tasks if t["code"] == "measure_design")
+        assert after_start != before_start
+
+        del_res = client.delete(f"/api/projects/{pid2}")
+        assert del_res.status_code == 200
+        assert del_res.json()["deleted_id"] == pid2
+        assert client.get(f"/api/projects/{pid2}").status_code == 404
+
+        from app.models import Task
+
+        with TestingSession() as s:
+            assert s.query(Task).filter(Task.project_id == pid2).count() == 0
+
+        remaining = client.get("/api/projects").json()
+        assert len(remaining) == 1
+        sole_del = client.delete(f"/api/projects/{remaining[0]['id']}")
+        assert sole_del.status_code == 400

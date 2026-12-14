@@ -9,8 +9,36 @@ export interface Project {
   start_date: string;
   total_budget: number;
   config_flags: Record<string, boolean>;
-  ai_config: Record<string, string | boolean>;
+  ai_config: Record<string, unknown>;
   webhook_config: Record<string, string | boolean>;
+}
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+}
+
+export interface AiUsageSummary {
+  today_calls: number;
+  today_tokens: number;
+  month_calls: number;
+  month_tokens: number;
+  limits: {
+    daily_token_limit: number;
+    monthly_token_limit: number;
+    daily_call_limit: number;
+    max_output_tokens: number;
+  };
+  recent_logs: {
+    id: number;
+    feature: string;
+    provider: string;
+    model: string;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    created_at: string;
+  }[];
 }
 
 export interface AuthStatus {
@@ -257,6 +285,21 @@ export interface MaterialPriceItem {
   included_in_budget: boolean;
   supplier: string;
   notes: string;
+  created_at: string;
+}
+
+export interface RenovationIdea {
+  id: number;
+  project_id: number;
+  room_id: number | null;
+  linked_task_id: number | null;
+  title: string;
+  category: string;
+  source: string;
+  content: string;
+  tags: string[];
+  image_urls: string[];
+  status: string;
   created_at: string;
 }
 

@@ -58,5 +58,7 @@ def query_hidden_works(project_id: int, payload: HiddenWorkQuery, db: Session = 
     archives = db.query(HiddenWorkArchive).filter(HiddenWorkArchive.project_id == project_id).all()
     rooms = {r.id: r.name for r in db.query(Room).filter(Room.project_id == project_id).all()}
     archive_dicts = [HiddenWorkOut.model_validate(a).model_dump() for a in archives]
-    result = answer_hidden_work_question(project.ai_config, payload.question, archive_dicts, rooms)
+    result = answer_hidden_work_question(
+        project.ai_config, payload.question, archive_dicts, rooms, db=db, project_id=project_id
+    )
     return result

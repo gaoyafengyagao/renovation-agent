@@ -6,6 +6,7 @@ from ..models import (
     MaterialPriceItem,
     PaymentMilestone,
     Project,
+    RenovationIdea,
     Room,
     Task,
     TaskDependency,
@@ -628,6 +629,56 @@ def seed_project_template(db: Session, project: Project) -> None:
                 status=st,
                 included_in_budget=inc_budget,
                 notes=note,
+            )
+        )
+
+    # 7. Starter Renovation Ideas (Clever Tricks linked to tasks)
+    starter_ideas = [
+        (
+            "厨房",
+            "mep_briefing",
+            "厨房吊柜底部预留手扫感应灯带电源",
+            "水电/智能",
+            "邻居沟通",
+            "水电定位时在吊柜下方高度约155-160cm墙面留灯带电源线（或插座），切菜洗碗不背光。",
+            ["灯带", "厨房照明"],
+            "决定采用",
+        ),
+        (
+            "主卫",
+            "mep_briefing",
+            "马桶旁角阀与防溅插座靠侧安装防顶撞",
+            "施工工艺",
+            "工长建议",
+            "部分一体式智能马桶后背贴墙紧密，角阀和插座不要正对马桶中心，向左侧或右侧偏移15-20cm更稳妥。",
+            ["智能马桶", "水电点位"],
+            "决定采用",
+        ),
+        (
+            "客厅餐厅",
+            "cabinet_final_measure" if has_custom_cabinets else "mep_briefing",
+            "玄关鞋柜底部留15cm悬空放常穿拖鞋",
+            "收纳巧思",
+            "设计交流",
+            "鞋柜最下层离地悬空15-18cm并预留感应灯带，进门踢脚换鞋更整洁，也方便扫地机清扫。",
+            ["鞋柜", "悬空", "收纳"],
+            "待评估",
+        ),
+    ]
+    for rname, tcode, ititle, icat, isrc, icontent, itags, ist in starter_ideas:
+        room = room_map.get(rname)
+        linked_t = code_to_task.get(tcode)
+        db.add(
+            RenovationIdea(
+                project_id=project.id,
+                room_id=room.id if room else None,
+                linked_task_id=linked_t.id if linked_t else None,
+                title=ititle,
+                category=icat,
+                source=isrc,
+                content=icontent,
+                tags=itags,
+                status=ist,
             )
         )
 

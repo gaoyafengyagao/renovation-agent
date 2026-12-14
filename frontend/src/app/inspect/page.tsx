@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Camera, CheckCircle2, Copy, Share2, Upload } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded } from "@/lib/api";
+import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
 import type { Inspection, RectificationIssue, Room, ShareLink, Task } from "@/lib/types";
 
 export default function InspectPage() {
@@ -102,7 +102,7 @@ export default function InspectPage() {
       scope_type: "rectification_list",
       valid_days: 7,
     });
-    const full = `${window.location.origin}/share/${link.token}`;
+    const full = `${window.location.origin}${withBasePath(`/share/${link.token}`)}`;
     setShareUrl(full);
   };
 
@@ -274,7 +274,7 @@ export default function InspectPage() {
                 {ins.image_urls?.length > 0 && (
                   <div className="flex gap-2 overflow-x-auto py-1">
                     {ins.image_urls.map((url, i) => (
-                      <img key={i} src={url} alt="现场图" className="w-24 h-24 object-cover rounded-xl border border-cyan-500/25 shrink-0" />
+                      <img key={i} src={withBasePath(url)} alt="现场图" className="w-24 h-24 object-cover rounded-xl border border-cyan-500/25 shrink-0" />
                     ))}
                   </div>
                 )}

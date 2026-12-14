@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Download, Eye, FileText, Plus, Trash2, Upload, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded } from "@/lib/api";
+import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
 import type { DesignDocument, Room } from "@/lib/types";
 
 const DOC_TYPES = [
@@ -345,7 +345,7 @@ export default function DocumentsPage() {
               <div key={doc.id} className="sci-panel sci-panel-hover rounded-2xl overflow-hidden flex flex-col">
                 {isImg ? (
                   <div className="relative group bg-[#060b19] h-44 overflow-hidden border-b border-cyan-500/15">
-                    <img src={doc.file_url} alt={doc.title} className="w-full h-full object-cover" />
+                    <img src={withBasePath(doc.file_url)} alt={doc.title} className="w-full h-full object-cover" />
                     <button
                       type="button"
                       onClick={() => setPreviewUrl(doc.file_url)}
@@ -405,7 +405,7 @@ export default function DocumentsPage() {
                     <div className="pt-2 border-t border-cyan-500/15 flex items-center justify-between text-xs">
                       <span className="text-slate-500 truncate max-w-[160px]">{doc.file_name}</span>
                       <a
-                        href={doc.file_url}
+                        href={withBasePath(doc.file_url)}
                         target="_blank"
                         rel="noreferrer"
                         download={doc.file_name || undefined}
@@ -435,7 +435,7 @@ export default function DocumentsPage() {
             <X className="w-6 h-6" />
           </button>
           <img
-            src={previewUrl}
+            src={withBasePath(previewUrl)}
             alt="图纸大图"
             className="max-w-full max-h-[90vh] object-contain rounded-xl border border-cyan-500/30 shadow-2xl"
             onClick={(e) => e.stopPropagation()}

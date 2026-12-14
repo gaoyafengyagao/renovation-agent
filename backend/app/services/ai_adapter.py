@@ -3,25 +3,253 @@ import json
 import logging
 import mimetypes
 import re
+from datetime import datetime
 from pathlib import Path
 import httpx
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..models import AiUsageLog
 
 logger = logging.getLogger(__name__)
+
+BUILTIN_GEMINI_MODELS = [
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon (旗舰多模态)"},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon (均衡高性价比)"},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (深度推理)"},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon (轻量极速)"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash"},
+    {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro"},
+    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash"},
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"},
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"},
+]
+
+BUILTIN_OPENAI_MODELS = [
+    {"id": "gpt-4o", "label": "GPT-4o (OpenAI 多模态)"},
+    {"id": "gpt-4o-mini", "label": "GPT-4o Mini (经济多模态)"},
+    {"id": "qwen-vl-max", "label": "通义千问 Qwen-VL-Max (多模态)"},
+    {"id": "qwen-vl-plus", "label": "通义千问 Qwen-VL-Plus (多模态)"},
+    {"id": "glm-4v-plus", "label": "智谱 GLM-4V-Plus (多模态)"},
+]
+
+
+def _int_val(val, default: int = 0) -> int:
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return default
 
 
 def _resolve_ai_config(project_ai_config: dict | None) -> dict:
     cfg = project_ai_config or {}
     provider = (cfg.get("provider") or settings.ai_provider or "demo").strip()
+    max_out = _int_val(cfg.get("max_output_tokens"), 2048)
     return {
         "provider": provider,
         "gemini_api_key": (cfg.get("gemini_api_key") or settings.gemini_api_key or "").strip(),
-        "gemini_model": (cfg.get("gemini_model") or settings.gemini_model or "gemini-2.5-flash").strip(),
+        "gemini_model": (cfg.get("gemini_model") or settings.gemini_model or "gemini-4-neon").strip(),
         "openai_base_url": (cfg.get("openai_base_url") or settings.openai_base_url or "https://api.openai.com/v1").rstrip("/"),
         "openai_api_key": (cfg.get("openai_api_key") or settings.openai_api_key or "").strip(),
         "openai_model": (cfg.get("openai_model") or settings.openai_model or "gpt-4o-mini").strip(),
+        "daily_token_limit": _int_val(cfg.get("daily_token_limit"), 0),
+        "monthly_token_limit": _int_val(cfg.get("monthly_token_limit"), 0),
+        "daily_call_limit": _int_val(cfg.get("daily_call_limit"), 0),
+        "max_output_tokens": max_out if max_out > 0 else 2048,
     }
+
+
+def _model_sort_key(model_id: str) -> tuple[int, str]:
+    low = model_id.lower()
+    if low.startswith("gemini-4"):
+        return (0, low)
+    if low.startswith("gemini-3"):
+        return (1, low)
+    if low.startswith("gemini-2.5"):
+        return (2, low)
+    if low.startswith("gemini-"):
+        return (3, low)
+    return (4, low)
+
+
+def sync_provider_models(project_ai_config: dict | None, overrides: dict | None = None) -> dict:
+    """Fetch live available models from Gemini or OpenAI-compatible /models endpoint."""
+    merged = dict(project_ai_config or {})
+    for k, v in (overrides or {}).items():
+        if v is not None and str(v).strip():
+            merged[k] = str(v).strip()
+    cfg = _resolve_ai_config(merged)
+    provider = cfg["provider"]
+
+    if provider == "gemini":
+        key = cfg.get("gemini_api_key", "")
+        if not key:
+            return {
+                "provider": provider,
+                "source": "preset",
+                "models": BUILTIN_GEMINI_MODELS,
+                "error": "未配置 Gemini API Key，当前展示内置最新模型列表。",
+            }
+        try:
+            resp = httpx.get(
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+                headers={"x-goog-api-key": key},
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            raw_models = resp.json().get("models", [])
+            live: list[dict] = []
+            seen: set[str] = set()
+            for m in raw_models:
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                mid = (m.get("name") or "").removeprefix("models/").strip()
+                if not mid or mid in seen or "embedding" in mid or "aqa" in mid:
+                    continue
+                seen.add(mid)
+                disp = (m.get("displayName") or mid).strip()
+                live.append({"id": mid, "label": f"{disp} ({mid})" if disp != mid else mid})
+            live.sort(key=lambda x: _model_sort_key(x["id"]))
+            if not live:
+                live = BUILTIN_GEMINI_MODELS
+            return {"provider": provider, "source": "live", "models": live, "error": ""}
+        except Exception as exc:
+            logger.warning("Failed to sync Gemini models: %s", exc)
+            return {
+                "provider": provider,
+                "source": "preset",
+                "models": BUILTIN_GEMINI_MODELS,
+                "error": f"同步官方列表失败（{type(exc).__name__}），已回退到内置最新模型列表。",
+            }
+
+    if provider == "openai_compatible":
+        key = cfg.get("openai_api_key", "")
+        base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+        if not key:
+            return {
+                "provider": provider,
+                "source": "preset",
+                "models": BUILTIN_OPENAI_MODELS,
+                "error": "未配置 API Key，当前展示常用多模态模型列表。",
+            }
+        try:
+            resp = httpx.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            raw_models = resp.json().get("data", [])
+            live = []
+            seen = set()
+            for m in raw_models:
+                mid = (m.get("id") or "").strip()
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    live.append({"id": mid, "label": mid})
+            live.sort(key=lambda x: x["id"].lower())
+            if not live:
+                live = BUILTIN_OPENAI_MODELS
+            return {"provider": provider, "source": "live", "models": live, "error": ""}
+        except Exception as exc:
+            logger.warning("Failed to sync OpenAI-compatible models: %s", exc)
+            return {
+                "provider": provider,
+                "source": "preset",
+                "models": BUILTIN_OPENAI_MODELS,
+                "error": f"同步接口模型失败（{type(exc).__name__}），已回退到常用多模态模型列表。",
+            }
+
+    return {"provider": provider, "source": "preset", "models": [], "error": ""}
+
+
+def get_ai_usage_summary(db: Session, project_id: int, project_ai_config: dict | None = None) -> dict:
+    cfg = _resolve_ai_config(project_ai_config)
+    now = datetime.now()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    today_row = (
+        db.query(
+            func.count(AiUsageLog.id),
+            func.coalesce(func.sum(AiUsageLog.total_tokens), 0),
+        )
+        .filter(AiUsageLog.project_id == project_id, AiUsageLog.created_at >= today_start)
+        .first()
+    )
+    month_row = (
+        db.query(
+            func.count(AiUsageLog.id),
+            func.coalesce(func.sum(AiUsageLog.total_tokens), 0),
+        )
+        .filter(AiUsageLog.project_id == project_id, AiUsageLog.created_at >= month_start)
+        .first()
+    )
+    recent = (
+        db.query(AiUsageLog)
+        .filter(AiUsageLog.project_id == project_id)
+        .order_by(AiUsageLog.created_at.desc(), AiUsageLog.id.desc())
+        .limit(10)
+        .all()
+    )
+    return {
+        "today_calls": int(today_row[0] or 0) if today_row else 0,
+        "today_tokens": int(today_row[1] or 0) if today_row else 0,
+        "month_calls": int(month_row[0] or 0) if month_row else 0,
+        "month_tokens": int(month_row[1] or 0) if month_row else 0,
+        "limits": {
+            "daily_token_limit": cfg["daily_token_limit"],
+            "monthly_token_limit": cfg["monthly_token_limit"],
+            "daily_call_limit": cfg["daily_call_limit"],
+            "max_output_tokens": cfg["max_output_tokens"],
+        },
+        "recent_logs": recent,
+    }
+
+
+def _check_quota(db: Session | None, project_id: int | None, cfg: dict) -> str:
+    if db is None or project_id is None:
+        return ""
+    if cfg["daily_token_limit"] <= 0 and cfg["monthly_token_limit"] <= 0 and cfg["daily_call_limit"] <= 0:
+        return ""
+    summary = get_ai_usage_summary(db, project_id, cfg)
+    if cfg["daily_call_limit"] > 0 and summary["today_calls"] >= cfg["daily_call_limit"]:
+        return f"已达到今日 AI 调用次数上限（{summary['today_calls']}/{cfg['daily_call_limit']} 次）"
+    if cfg["daily_token_limit"] > 0 and summary["today_tokens"] >= cfg["daily_token_limit"]:
+        return f"已达到今日 Token 上限（{summary['today_tokens']:,}/{cfg['daily_token_limit']:,}）"
+    if cfg["monthly_token_limit"] > 0 and summary["month_tokens"] >= cfg["monthly_token_limit"]:
+        return f"已达到本月 Token 上限（{summary['month_tokens']:,}/{cfg['monthly_token_limit']:,}）"
+    return ""
+
+
+def _record_usage(
+    db: Session | None,
+    project_id: int | None,
+    feature: str,
+    provider: str,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int,
+) -> None:
+    if db is None or project_id is None:
+        return
+    try:
+        log = AiUsageLog(
+            project_id=project_id,
+            feature=feature,
+            provider=provider,
+            model=model,
+            prompt_tokens=max(0, int(prompt_tokens)),
+            completion_tokens=max(0, int(completion_tokens)),
+            total_tokens=max(0, int(total_tokens or (prompt_tokens + completion_tokens))),
+        )
+        db.add(log)
+        db.commit()
+    except Exception as exc:
+        logger.warning("Failed to record AI usage log: %s", exc)
 
 
 def _encode_image(path: Path) -> tuple[str, str] | None:
@@ -57,10 +285,23 @@ def _extract_json(text: str) -> dict | None:
     return None
 
 
-def _call_multimodal_json(cfg: dict, system_prompt: str, user_prompt: str, image_paths: list[Path] | None = None) -> tuple[dict | None, str, str]:
+def _call_multimodal_json(
+    cfg: dict,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: list[Path] | None = None,
+    db: Session | None = None,
+    project_id: int | None = None,
+    feature: str = "general",
+) -> tuple[dict | None, str, str]:
     provider = cfg.get("provider", "demo")
     image_paths = image_paths or []
     fallback_reason = ""
+
+    if provider in ("gemini", "openai_compatible"):
+        quota_msg = _check_quota(db, project_id, cfg)
+        if quota_msg:
+            return None, "demo_fallback", quota_msg
 
     if provider == "gemini" and cfg.get("gemini_api_key"):
         parts: list[dict] = [{"text": f"{system_prompt}\n\n{user_prompt}"}]
@@ -71,19 +312,30 @@ def _call_multimodal_json(cfg: dict, system_prompt: str, user_prompt: str, image
                 parts.append({"inlineData": {"mimeType": mime, "data": b64}})
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{cfg['gemini_model']}:generateContent?key={cfg['gemini_api_key']}"
+            f"{cfg['gemini_model']}:generateContent"
         )
         try:
             resp = httpx.post(
                 url,
+                headers={"x-goog-api-key": cfg["gemini_api_key"]},
                 json={
                     "contents": [{"parts": parts}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+                    "generationConfig": {
+                        "responseMimeType": "application/json",
+                        "temperature": 0.2,
+                        "maxOutputTokens": cfg.get("max_output_tokens", 2048),
+                    },
                 },
                 timeout=45.0,
             )
             resp.raise_for_status()
             data = resp.json()
+            um = data.get("usageMetadata") or {}
+            p_tok = int(um.get("promptTokenCount") or 0)
+            c_tok = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
+            t_tok = int(um.get("totalTokenCount") or (p_tok + c_tok))
+            _record_usage(db, project_id, feature, "gemini", cfg["gemini_model"], p_tok, c_tok, t_tok)
+
             text = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = _extract_json(text)
             if parsed is not None:
@@ -118,11 +370,18 @@ def _call_multimodal_json(cfg: dict, system_prompt: str, user_prompt: str, image
                         {"role": "user", "content": user_content},
                     ],
                     "temperature": 0.2,
+                    "max_tokens": cfg.get("max_output_tokens", 2048),
                 },
                 timeout=45.0,
             )
             resp.raise_for_status()
             data = resp.json()
+            usage = data.get("usage") or {}
+            p_tok = int(usage.get("prompt_tokens") or 0)
+            c_tok = int(usage.get("completion_tokens") or 0)
+            t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+            _record_usage(db, project_id, feature, "openai_compatible", cfg["openai_model"], p_tok, c_tok, t_tok)
+
             text = data["choices"][0]["message"]["content"]
             parsed = _extract_json(text)
             if parsed is not None:
@@ -146,6 +405,8 @@ def analyze_inspection_images(
     user_note: str,
     knowledge_snippets: list[str],
     image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
 ) -> dict:
     cfg = _resolve_ai_config(project_ai_config)
     kb_text = "\n\n".join(knowledge_snippets) if knowledge_snippets else "按通用国标家装验收标准执行。"
@@ -164,7 +425,9 @@ def analyze_inspection_images(
         f"参考施工规范：\n{kb_text}\n"
         "请仔细检查照片中的潜在隐患与验收问题。若照片为验收测试（如打压表、闭水、空鼓），请指出关键读数或应复核点。"
     )
-    parsed, provider_used, fallback_reason = _call_multimodal_json(cfg, system_prompt, user_prompt, image_paths)
+    parsed, provider_used, fallback_reason = _call_multimodal_json(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="inspection"
+    )
     if parsed:
         return {
             "risk_level": parsed.get("risk_level", "medium"),
@@ -253,18 +516,23 @@ def parse_quick_note(
     text: str,
     rooms: list[dict],
     tasks: list[dict],
+    db: Session | None = None,
+    project_id: int | None = None,
 ) -> dict:
     cfg = _resolve_ai_config(project_ai_config)
     room_list = ", ".join(f"{r['id']}:{r['name']}" for r in rooms)
     task_list = ", ".join(f"{t['id']}:{t['stage']}-{t['title']}" for t in tasks[:12])
     system_prompt = (
         "你是装修速记助手。请将用户的口语/现场笔记解析为结构化 JSON：\n"
-        '{"action_type": "rectification|expense|task_note", "room_id": 数字或null, "task_id": 数字或null, '
-        '"title": "简短标题", "severity": "high|medium|low", "amount": 数字, "category": "主材|半包施工|全屋定制|大家电|软装家具", '
+        '{"action_type": "rectification|expense|task_note|idea", "room_id": 数字或null, "task_id": 数字或null, '
+        '"title": "简短标题", "severity": "high|medium|low", "amount": 数字, '
+        '"category": "主材|半包施工|全屋定制|大家电|软装家具|收纳巧思|水电/智能|颜值细节|省钱避坑|施工工艺", '
         '"description": "整理后的清晰描述"}'
     )
     user_prompt = f"可用房间：[{room_list}]\n主要工序：[{task_list}]\n用户记录：{text}"
-    parsed, provider_used, fallback_reason = _call_multimodal_json(cfg, system_prompt, user_prompt)
+    parsed, provider_used, fallback_reason = _call_multimodal_json(
+        cfg, system_prompt, user_prompt, db=db, project_id=project_id, feature="quick_note"
+    )
     if parsed:
         parsed["provider_used"] = provider_used
         parsed["fallback_reason"] = ""
@@ -276,10 +544,14 @@ def parse_quick_note(
     amount_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:元|块|w|万)", text.lower())
     amount = 0.0
     action_type = "task_note"
+    category = "主材"
     if amount_match and any(k in text for k in ["花", "付", "买", "定金", "尾款", "元", "块"]):
         action_type = "expense"
         val = float(amount_match.group(1))
         amount = val * 10000 if "万" in amount_match.group(0) or "w" in amount_match.group(0) else val
+    elif any(k in text for k in ["巧思", "灵感", "小点子", "学到", "借鉴", "建议留", "灯带", "壁龛", "洞洞板", "悬空", "感应"]):
+        action_type = "idea"
+        category = "水电/智能" if any(k in text for k in ["灯带", "插座", "感应", "零火", "开关", "电位"]) else "收纳巧思"
     elif any(k in text for k in ["空鼓", "问题", "整改", "重贴", "漏", "裂", "歪", "短", "修"]):
         action_type = "rectification"
 
@@ -291,7 +563,7 @@ def parse_quick_note(
         "title": text[:28] + ("..." if len(text) > 28 else ""),
         "severity": severity,
         "amount": amount,
-        "category": "主材",
+        "category": category,
         "description": text,
         "provider_used": "demo_fallback",
         "fallback_reason": fallback_reason,
@@ -304,6 +576,8 @@ def audit_quote(
     renovation_mode: str,
     raw_text: str,
     image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
 ) -> dict:
     cfg = _resolve_ai_config(project_ai_config)
     system_prompt = (
@@ -313,7 +587,9 @@ def audit_quote(
         '"risk_items": [{"title": "风险点", "severity": "high|medium|low", "reason": "问题说明", "negotiation_tip": "谈判话术/修改建议"}]}'
     )
     user_prompt = f"房屋面积：{area_sqm}㎡，模式：{renovation_mode}\n报价单/增项内容：\n{raw_text or '见附件图片'}"
-    parsed, provider_used, fallback_reason = _call_multimodal_json(cfg, system_prompt, user_prompt, image_paths)
+    parsed, provider_used, fallback_reason = _call_multimodal_json(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="quote_audit"
+    )
     if parsed:
         return {
             "audit_summary": parsed.get("audit_summary", "报价审核完成"),
@@ -361,6 +637,8 @@ def answer_hidden_work_question(
     question: str,
     archives: list[dict],
     rooms: dict[int, str],
+    db: Session | None = None,
+    project_id: int | None = None,
 ) -> dict:
     if not archives:
         return {
@@ -398,6 +676,9 @@ def answer_hidden_work_question(
             cfg,
             '你是房屋隐蔽工程档案助手。严格输出 JSON：{"answer": "基于档案记录的清晰回答与打孔避坑建议"}',
             f"用户提问：{question}\n相关隐蔽档案：\n" + "\n".join(context_lines),
+            db=db,
+            project_id=project_id,
+            feature="hidden_work_qa",
         )
         if parsed and parsed.get("answer"):
             return {"answer": parsed["answer"], "matched_archive_ids": matched_ids, "provider_used": provider_used}

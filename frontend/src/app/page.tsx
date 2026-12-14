@@ -113,7 +113,7 @@ export default function DashboardPage() {
     recognition.start();
   };
 
-  const handleParseNote = async (commit: boolean, target: "auto" | "material" | "budget" = "auto") => {
+  const handleParseNote = async (commit: boolean, target: "auto" | "material" | "budget" | "idea" = "auto") => {
     if (!activeProject || !noteText.trim()) return;
     setNoteStatus(commit ? "正在归档入库..." : "AI 正在解析归类...");
     try {
@@ -127,6 +127,8 @@ export default function DashboardPage() {
         setNoteStatus(
           res.committed?.type === "material_item"
             ? "已归档至【材料价格台账】（避免重复记账）！"
+            : res.committed?.type === "idea"
+            ? "已收入【装修巧思灵感库】！"
             : "已成功归档入库！"
         );
         await loadAll();
@@ -236,15 +238,15 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Quick Access to Blueprints & Material Pricing */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Quick Access to Blueprints, Material Pricing & Ideas */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Link
           href="/documents"
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
         >
           <div>
-            <div className="text-sm font-bold text-slate-100">户型图 · 设计图 · 封阳台封窗资料</div>
-            <div className="text-xs text-slate-400 mt-0.5">上传图纸文件与型材/玻璃/五金专项配置参数</div>
+            <div className="text-sm font-bold text-slate-100">户型图 · 设计图 · 封窗资料</div>
+            <div className="text-xs text-slate-400 mt-0.5">图纸与型材/玻璃/五金配置</div>
           </div>
           <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
         </Link>
@@ -253,10 +255,20 @@ export default function DashboardPage() {
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
         >
           <div>
-            <div className="text-sm font-bold text-slate-100">主材 · 辅料 · 电器 · 门窗价格登记</div>
-            <div className="text-xs text-slate-400 mt-0.5">按单价×数量+附加费自动算总价，同组比价自动去重</div>
+            <div className="text-sm font-bold text-slate-100">主材 · 辅料 · 电器 · 门窗价格</div>
+            <div className="text-xs text-slate-400 mt-0.5">单价计算与同组比价去重</div>
           </div>
           <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
+        </Link>
+        <Link
+          href="/ideas"
+          className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
+        >
+          <div>
+            <div className="text-sm font-bold text-slate-100">装修巧思与灵感库</div>
+            <div className="text-xs text-slate-400 mt-0.5">沟通学到的点子绑定工序防遗忘</div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-amber-300 shrink-0" />
         </Link>
       </div>
 
@@ -306,8 +318,12 @@ export default function DashboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-100">
               <span>
                 识别类型：
-                {notePreview.action_type === "expense" ? "💰 支出记账" : "🔧 待办/整改记录"} ·{" "}
-                {String(notePreview.title || "")}
+                {notePreview.action_type === "expense"
+                  ? "💰 支出记账"
+                  : notePreview.action_type === "idea"
+                  ? "💡 装修巧思"
+                  : "🔧 待办/整改记录"}{" "}
+                · {String(notePreview.title || "")}
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {notePreview.action_type === "expense" ? (
@@ -325,13 +341,28 @@ export default function DashboardPage() {
                       记入施工/预算台账
                     </button>
                   </>
-                ) : (
+                ) : notePreview.action_type === "idea" ? (
                   <button
-                    onClick={() => handleParseNote(true)}
+                    onClick={() => handleParseNote(true, "idea")}
                     className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
                   >
-                    确认入库
+                    存入巧思灵感库
                   </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => handleParseNote(true)}
+                      className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
+                    >
+                      确认入库
+                    </button>
+                    <button
+                      onClick={() => handleParseNote(true, "idea")}
+                      className="px-2.5 py-1 rounded-lg border border-amber-400/35 bg-amber-500/15 text-amber-200"
+                    >
+                      转为巧思灵感
+                    </button>
+                  </>
                 )}
               </div>
             </div>

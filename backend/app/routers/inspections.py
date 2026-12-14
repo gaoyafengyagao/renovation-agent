@@ -9,6 +9,7 @@ from ..models import (
     MaterialPriceItem,
     Project,
     RectificationIssue,
+    RenovationIdea,
     Room,
     Task,
 )
@@ -78,6 +79,8 @@ async def analyze_site_inspection(
         user_note,
         snippets,
         image_paths,
+        db=db,
+        project_id=project_id,
     )
 
     inspection = Inspection(
@@ -145,7 +148,7 @@ def quick_note_parse_or_commit(
         {"id": t.id, "stage": t.stage, "title": t.title}
         for t in db.query(Task).filter(Task.project_id == project_id).order_by(Task.order_index.asc()).all()
     ]
-    parsed = parse_quick_note(project.ai_config, payload.text, rooms, tasks)
+    parsed = parse_quick_note(project.ai_config, payload.text, rooms, tasks, db=db, project_id=project_id)
 
     committed_record = None
     if commit:
@@ -190,6 +193,22 @@ def quick_note_parse_or_commit(
                 db.commit()
                 db.refresh(b)
                 committed_record = {"type": "budget_item", "id": b.id}
+        elif action == "idea" or target == "idea":
+            idea = RenovationIdea(
+                project_id=project_id,
+                room_id=parsed.get("room_id"),
+                linked_task_id=parsed.get("task_id"),
+                title=parsed.get("title") or payload.text[:28],
+                category=parsed.get("category") or "收纳巧思",
+                source="速记灵感",
+                content=parsed.get("description") or payload.text,
+                image_urls=payload.image_urls,
+                status="决定采用",
+            )
+            db.add(idea)
+            db.commit()
+            db.refresh(idea)
+            committed_record = {"type": "idea", "id": idea.id}
         else:
             issue = RectificationIssue(
                 project_id=project_id,

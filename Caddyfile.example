@@ -1,0 +1,5 @@
+# 将 your-domain.com 替换为已解析到服务器 IP 的域名
+your-domain.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:3000
+}

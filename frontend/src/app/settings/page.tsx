@@ -1,16 +1,42 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { BellRing, Bot, Lock, Ruler, Save, Send } from "lucide-react";
+import { BellRing, Bot, Gauge, Lock, RefreshCw, Ruler, Save, Send } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, setAuthToken } from "@/lib/api";
-import type { AuthStatus, Room } from "@/lib/types";
+import type { AiModelOption, AiUsageSummary, AuthStatus, Room } from "@/lib/types";
+
+const DEFAULT_GEMINI_MODELS: AiModelOption[] = [
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon (旗舰多模态)" },
+  { id: "gemini-4-neon", label: "Gemini 4 Neon (均衡高性价比)" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (深度推理)" },
+  { id: "gemini-4-argon", label: "Gemini 4 Argon (轻量极速)" },
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
+  { id: "gemini-3-flash-preview", label: "Gemini 3 Flash" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+];
+
+const DEFAULT_OPENAI_MODELS: AiModelOption[] = [
+  { id: "gpt-4o", label: "GPT-4o (OpenAI 多模态)" },
+  { id: "gpt-4o-mini", label: "GPT-4o Mini (经济多模态)" },
+  { id: "qwen-vl-max", label: "通义千问 Qwen-VL-Max (多模态)" },
+  { id: "qwen-vl-plus", label: "通义千问 Qwen-VL-Plus (多模态)" },
+  { id: "glm-4v-plus", label: "智谱 GLM-4V-Plus (多模态)" },
+];
 
 export default function SettingsPage() {
   const { activeProject, reloadProjects, userRole, authEnabled } = useProject();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [saveMsg, setSaveMsg] = useState("");
   const [webhookMsg, setWebhookMsg] = useState("");
+  const [syncingModels, setSyncingModels] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [geminiModels, setGeminiModels] = useState<AiModelOption[]>(DEFAULT_GEMINI_MODELS);
+  const [openaiModels, setOpenaiModels] = useState<AiModelOption[]>(DEFAULT_OPENAI_MODELS);
+  const [aiUsage, setAiUsage] = useState<AiUsageSummary | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authForm, setAuthForm] = useState({
     enabled: false,
@@ -25,12 +51,16 @@ export default function SettingsPage() {
     gemini_api_key: "",
     gemini_api_key_masked: "",
     has_gemini_key: false,
-    gemini_model: "gemini-2.5-flash",
+    gemini_model: "gemini-4-neon",
     openai_base_url: "https://api.openai.com/v1",
     openai_api_key: "",
     openai_api_key_masked: "",
     has_openai_key: false,
     openai_model: "gpt-4o-mini",
+    daily_token_limit: 0,
+    monthly_token_limit: 0,
+    daily_call_limit: 0,
+    max_output_tokens: 2048,
   });
 
   const [webhookConfig, setWebhookConfig] = useState({
@@ -44,17 +74,31 @@ export default function SettingsPage() {
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
+    const rawAi = activeProject.ai_config || {};
+    const syncedGem = Array.isArray(rawAi.synced_gemini_models)
+      ? (rawAi.synced_gemini_models as AiModelOption[])
+      : [];
+    const syncedOai = Array.isArray(rawAi.synced_openai_models)
+      ? (rawAi.synced_openai_models as AiModelOption[])
+      : [];
+    setGeminiModels(syncedGem.length > 0 ? syncedGem : DEFAULT_GEMINI_MODELS);
+    setOpenaiModels(syncedOai.length > 0 ? syncedOai : DEFAULT_OPENAI_MODELS);
+
     setAiConfig({
-      provider: String(activeProject.ai_config?.provider || "demo"),
+      provider: String(rawAi.provider || "demo"),
       gemini_api_key: "",
-      gemini_api_key_masked: String(activeProject.ai_config?.gemini_api_key_masked || ""),
-      has_gemini_key: Boolean(activeProject.ai_config?.has_gemini_key),
-      gemini_model: String(activeProject.ai_config?.gemini_model || "gemini-2.5-flash"),
-      openai_base_url: String(activeProject.ai_config?.openai_base_url || "https://api.openai.com/v1"),
+      gemini_api_key_masked: String(rawAi.gemini_api_key_masked || ""),
+      has_gemini_key: Boolean(rawAi.has_gemini_key),
+      gemini_model: String(rawAi.gemini_model || "gemini-4-neon"),
+      openai_base_url: String(rawAi.openai_base_url || "https://api.openai.com/v1"),
       openai_api_key: "",
-      openai_api_key_masked: String(activeProject.ai_config?.openai_api_key_masked || ""),
-      has_openai_key: Boolean(activeProject.ai_config?.has_openai_key),
-      openai_model: String(activeProject.ai_config?.openai_model || "gpt-4o-mini"),
+      openai_api_key_masked: String(rawAi.openai_api_key_masked || ""),
+      has_openai_key: Boolean(rawAi.has_openai_key),
+      openai_model: String(rawAi.openai_model || "gpt-4o-mini"),
+      daily_token_limit: Number(rawAi.daily_token_limit || 0),
+      monthly_token_limit: Number(rawAi.monthly_token_limit || 0),
+      daily_call_limit: Number(rawAi.daily_call_limit || 0),
+      max_output_tokens: Number(rawAi.max_output_tokens || 2048),
     });
     setWebhookConfig({
       feishu_url: String(activeProject.webhook_config?.feishu_url || ""),
@@ -62,12 +106,14 @@ export default function SettingsPage() {
       dingtalk_url: String(activeProject.webhook_config?.dingtalk_url || ""),
       daily_push_enabled: activeProject.webhook_config?.daily_push_enabled !== false,
     });
-    const [rList, aStatus] = await Promise.all([
+    const [rList, aStatus, usageRes] = await Promise.all([
       api.get<Room[]>(`/api/projects/${activeProject.id}/rooms`),
       api.get<AuthStatus>("/api/auth/status"),
+      api.get<AiUsageSummary>(`/api/projects/${activeProject.id}/ai-usage`),
     ]);
     setRooms(rList);
     setAuthStatus(aStatus);
+    setAiUsage(usageRes);
     setAuthForm((prev) => ({ ...prev, enabled: aStatus.auth_enabled }));
   }, [activeProject]);
 
@@ -79,12 +125,51 @@ export default function SettingsPage() {
     e.preventDefault();
     if (!activeProject) return;
     await api.patch(`/api/projects/${activeProject.id}`, {
-      ai_config: aiConfig,
+      ai_config: {
+        ...aiConfig,
+        daily_token_limit: Number(aiConfig.daily_token_limit || 0),
+        monthly_token_limit: Number(aiConfig.monthly_token_limit || 0),
+        daily_call_limit: Number(aiConfig.daily_call_limit || 0),
+        max_output_tokens: Number(aiConfig.max_output_tokens || 2048),
+      },
       webhook_config: webhookConfig,
     });
     await reloadProjects();
-    setSaveMsg("模型与推送配置已保存！");
+    setSaveMsg("模型、限额与推送配置已保存！");
     setTimeout(() => setSaveMsg(""), 2500);
+  };
+
+  const handleSyncModels = async () => {
+    if (!activeProject) return;
+    setSyncingModels(true);
+    setSyncMsg("");
+    try {
+      const res = await api.post<{
+        provider: string;
+        source: string;
+        models: AiModelOption[];
+        error: string;
+      }>(`/api/projects/${activeProject.id}/ai-models/sync`, {
+        provider: aiConfig.provider,
+        gemini_api_key: aiConfig.gemini_api_key || undefined,
+        openai_base_url: aiConfig.openai_base_url || undefined,
+        openai_api_key: aiConfig.openai_api_key || undefined,
+      });
+      if (res.provider === "gemini" && res.models.length > 0) {
+        setGeminiModels(res.models);
+      } else if (res.provider === "openai_compatible" && res.models.length > 0) {
+        setOpenaiModels(res.models);
+      }
+      setSyncMsg(
+        res.error
+          ? res.error
+          : `已同步 ${res.models.length} 个最新可用模型（${res.source === "live" ? "来自实时接口" : "内置列表"}）`
+      );
+    } catch (err) {
+      setSyncMsg((err as Error).message);
+    } finally {
+      setSyncingModels(false);
+    }
   };
 
   const handleTestWebhook = async () => {
@@ -195,61 +280,297 @@ export default function SettingsPage() {
           </div>
 
           {aiConfig.provider === "gemini" && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-2">
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">
-                  Gemini API Key {aiConfig.has_gemini_key ? `(已保存: ${aiConfig.gemini_api_key_masked}，留空则保持不变)` : ""}
-                </label>
-                <input
-                  type="password"
-                  value={aiConfig.gemini_api_key}
-                  onChange={(e) => setAiConfig({ ...aiConfig, gemini_api_key: e.target.value })}
-                  placeholder={aiConfig.has_gemini_key ? "已加密脱敏保存，如需更换请重新输入" : "AIza..."}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Gemini API Key {aiConfig.has_gemini_key ? `(已保存: ${aiConfig.gemini_api_key_masked}，留空保持不变)` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={aiConfig.gemini_api_key}
+                    onChange={(e) => setAiConfig({ ...aiConfig, gemini_api_key: e.target.value })}
+                    placeholder={aiConfig.has_gemini_key ? "已加密脱敏保存，如需更换请重新输入" : "AIza..."}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-300">选择或输入模型（支持 Gemini 4 / 3 / 2.5）</label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCustomModelMode((v) => !v)}
+                        className="text-[11px] text-slate-400 hover:text-cyan-300"
+                      >
+                        {customModelMode ? "切回下拉选择" : "手输模型ID"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSyncModels}
+                        disabled={syncingModels}
+                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 hover:bg-cyan-500/25 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${syncingModels ? "animate-spin" : ""}`} />
+                        同步最新模型
+                      </button>
+                    </div>
+                  </div>
+                  {customModelMode ? (
+                    <input
+                      value={aiConfig.gemini_model}
+                      onChange={(e) => setAiConfig({ ...aiConfig, gemini_model: e.target.value })}
+                      placeholder="例如：gemini-4-carbon / gemini-4-neon"
+                      className="w-full border rounded-lg px-3 py-2"
+                    />
+                  ) : (
+                    <select
+                      value={
+                        geminiModels.some((m) => m.id === aiConfig.gemini_model)
+                          ? aiConfig.gemini_model
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setCustomModelMode(true);
+                        } else {
+                          setAiConfig({ ...aiConfig, gemini_model: e.target.value });
+                        }
+                      }}
+                      className="w-full border rounded-lg px-3 py-2"
+                    >
+                      {geminiModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                      {!geminiModels.some((m) => m.id === aiConfig.gemini_model) && (
+                        <option value="__custom__">自定义：{aiConfig.gemini_model}</option>
+                      )}
+                    </select>
+                  )}
+                </div>
               </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">模型名称</label>
-                <input
-                  value={aiConfig.gemini_model}
-                  onChange={(e) => setAiConfig({ ...aiConfig, gemini_model: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
-              </div>
+              {syncMsg && <div className="text-xs text-cyan-300">{syncMsg}</div>}
             </div>
           )}
 
           {aiConfig.provider === "openai_compatible" && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm pt-2">
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">Base URL</label>
-                <input
-                  value={aiConfig.openai_base_url}
-                  onChange={(e) => setAiConfig({ ...aiConfig, openai_base_url: e.target.value })}
-                  placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
-                  className="w-full border rounded-lg px-3 py-2"
-                />
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Base URL</label>
+                  <input
+                    value={aiConfig.openai_base_url}
+                    onChange={(e) => setAiConfig({ ...aiConfig, openai_base_url: e.target.value })}
+                    placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    API Key {aiConfig.has_openai_key ? `(已保存: ${aiConfig.openai_api_key_masked}，留空保持不变)` : ""}
+                  </label>
+                  <input
+                    type="password"
+                    value={aiConfig.openai_api_key}
+                    onChange={(e) => setAiConfig({ ...aiConfig, openai_api_key: e.target.value })}
+                    placeholder={aiConfig.has_openai_key ? "已保存密钥，如需更换请输入新Key" : "sk-..."}
+                    className="w-full border rounded-lg px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-300">视觉/推理模型</label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCustomModelMode((v) => !v)}
+                        className="text-[11px] text-slate-400 hover:text-cyan-300"
+                      >
+                        {customModelMode ? "下拉选择" : "手输ID"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSyncModels}
+                        disabled={syncingModels}
+                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 hover:bg-cyan-500/25 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${syncingModels ? "animate-spin" : ""}`} />
+                        同步模型
+                      </button>
+                    </div>
+                  </div>
+                  {customModelMode ? (
+                    <input
+                      value={aiConfig.openai_model}
+                      onChange={(e) => setAiConfig({ ...aiConfig, openai_model: e.target.value })}
+                      placeholder="qwen-vl-max / gpt-4o-mini"
+                      className="w-full border rounded-lg px-3 py-2"
+                    />
+                  ) : (
+                    <select
+                      value={
+                        openaiModels.some((m) => m.id === aiConfig.openai_model)
+                          ? aiConfig.openai_model
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setCustomModelMode(true);
+                        } else {
+                          setAiConfig({ ...aiConfig, openai_model: e.target.value });
+                        }
+                      }}
+                      className="w-full border rounded-lg px-3 py-2"
+                    >
+                      {openaiModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                      {!openaiModels.some((m) => m.id === aiConfig.openai_model) && (
+                        <option value="__custom__">自定义：{aiConfig.openai_model}</option>
+                      )}
+                    </select>
+                  )}
+                </div>
               </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">
-                  API Key {aiConfig.has_openai_key ? `(已保存: ${aiConfig.openai_api_key_masked}，留空保持不变)` : ""}
-                </label>
-                <input
-                  type="password"
-                  value={aiConfig.openai_api_key}
-                  onChange={(e) => setAiConfig({ ...aiConfig, openai_api_key: e.target.value })}
-                  placeholder={aiConfig.has_openai_key ? "已保存密钥，如需更换请输入新Key" : "sk-..."}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
+              {syncMsg && <div className="text-xs text-cyan-300">{syncMsg}</div>}
+            </div>
+          )}
+
+          {/* Token & Call Quota Controls */}
+          {aiConfig.provider !== "demo" && (
+            <div className="sci-subcard rounded-xl p-3.5 space-y-3 border border-cyan-500/20">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+                  <Gauge className="w-4 h-4 text-cyan-400" />
+                  Token 用量限量与防超支保护（超限后自动降级为离线规则，不中断使用）
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAiConfig({
+                        ...aiConfig,
+                        daily_token_limit: 50000,
+                        monthly_token_limit: 800000,
+                        daily_call_limit: 20,
+                        max_output_tokens: 1536,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  >
+                    省钱档(日5w)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAiConfig({
+                        ...aiConfig,
+                        daily_token_limit: 150000,
+                        monthly_token_limit: 2000000,
+                        daily_call_limit: 50,
+                        max_output_tokens: 2048,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  >
+                    标准档(日15w)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAiConfig({
+                        ...aiConfig,
+                        daily_token_limit: 0,
+                        monthly_token_limit: 0,
+                        daily_call_limit: 0,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400"
+                  >
+                    不限额
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs text-slate-300 mb-1">视觉/推理模型名</label>
-                <input
-                  value={aiConfig.openai_model}
-                  onChange={(e) => setAiConfig({ ...aiConfig, openai_model: e.target.value })}
-                  placeholder="qwen-vl-max / gpt-4o-mini"
-                  className="w-full border rounded-lg px-3 py-2"
-                />
+
+              {aiUsage && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs tabular-nums">
+                  <div className="p-2.5 rounded-lg bg-[#040915]/80 border border-slate-800">
+                    <div className="text-slate-400">今日已用 Token</div>
+                    <div className="font-bold text-slate-100 mt-0.5">
+                      {aiUsage.today_tokens.toLocaleString()}
+                      {aiConfig.daily_token_limit > 0
+                        ? ` / ${aiConfig.daily_token_limit.toLocaleString()}`
+                        : "（不限）"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#040915]/80 border border-slate-800">
+                    <div className="text-slate-400">本月已用 Token</div>
+                    <div className="font-bold text-slate-100 mt-0.5">
+                      {aiUsage.month_tokens.toLocaleString()}
+                      {aiConfig.monthly_token_limit > 0
+                        ? ` / ${aiConfig.monthly_token_limit.toLocaleString()}`
+                        : "（不限）"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#040915]/80 border border-slate-800">
+                    <div className="text-slate-400">今日调用次数</div>
+                    <div className="font-bold text-slate-100 mt-0.5">
+                      {aiUsage.today_calls}
+                      {aiConfig.daily_call_limit > 0 ? ` / ${aiConfig.daily_call_limit} 次` : "（不限）"}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-slate-400 mb-1">每日 Token 上限 (0=不限)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={10000}
+                    value={aiConfig.daily_token_limit}
+                    onChange={(e) => setAiConfig({ ...aiConfig, daily_token_limit: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">每月 Token 上限 (0=不限)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    value={aiConfig.monthly_token_limit}
+                    onChange={(e) => setAiConfig({ ...aiConfig, monthly_token_limit: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">每日调用次数上限 (0=不限)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={aiConfig.daily_call_limit}
+                    onChange={(e) => setAiConfig({ ...aiConfig, daily_call_limit: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">单次最大输出 Token</label>
+                  <input
+                    type="number"
+                    min={256}
+                    max={16384}
+                    step={256}
+                    value={aiConfig.max_output_tokens}
+                    onChange={(e) => setAiConfig({ ...aiConfig, max_output_tokens: Number(e.target.value) })}
+                    className="w-full border rounded-lg px-2.5 py-1.5"
+                  />
+                </div>
               </div>
             </div>
           )}

@@ -1,3 +1,14 @@
+const _rawBasePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").trim().replace(/\/+$/, "");
+export const BASE_PATH = _rawBasePath && !_rawBasePath.startsWith("/") ? `/${_rawBasePath}` : _rawBasePath;
+
+export function withBasePath(path: string): string {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  if (!BASE_PATH) return path;
+  if (path === BASE_PATH || path.startsWith(`${BASE_PATH}/`)) return path;
+  return `${BASE_PATH}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 export function getAuthToken(): string {
   if (typeof window === "undefined") return "";
   return window.localStorage.getItem("renovation_auth_token") || "";
@@ -19,7 +30,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const res = await fetch(path, {
+  const res = await fetch(withBasePath(path), {
     ...init,
     headers,
     cache: "no-store",

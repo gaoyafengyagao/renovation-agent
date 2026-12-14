@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Camera, Search, Sparkles } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded } from "@/lib/api";
+import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
 import type { HiddenWorkArchive, Room } from "@/lib/types";
 
 export default function HiddenWorksPage() {
@@ -191,7 +191,7 @@ export default function HiddenWorksPage() {
                 highlighted ? "border-cyan-400 ring-2 ring-cyan-400/30 shadow-[0_0_24px_rgba(34,211,238,0.25)]" : ""
               }`}
             >
-              <img src={arc.image_url} alt={arc.title} className="w-full h-44 object-cover bg-[#060b19]" />
+              <img src={withBasePath(arc.image_url)} alt={arc.title} className="w-full h-44 object-cover bg-[#060b19]" />
               <div className="p-3.5 space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px]">
                   <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25 font-medium">

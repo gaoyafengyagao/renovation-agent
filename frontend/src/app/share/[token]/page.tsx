@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, withBasePath } from "@/lib/api";
 import type { RectificationIssue } from "@/lib/types";
 
 interface SharePayload {
@@ -62,7 +62,7 @@ export default function PublicSharePage() {
             {issue.before_images?.length > 0 && (
               <div className="flex gap-2 overflow-x-auto pt-1">
                 {issue.before_images.map((url, i) => (
-                  <img key={i} src={url} alt="问题现场图" className="w-28 h-28 object-cover rounded-xl border border-cyan-500/30" />
+                  <img key={i} src={withBasePath(url)} alt="问题现场图" className="w-28 h-28 object-cover rounded-xl border border-cyan-500/30" />
                 ))}
               </div>
             )}

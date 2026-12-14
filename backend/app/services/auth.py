@@ -178,7 +178,7 @@ def sanitize_project_out(project: Project) -> ProjectOut:
     oai_key = raw_ai.get("openai_api_key", "")
     out.ai_config = {
         "provider": raw_ai.get("provider", "demo"),
-        "gemini_model": raw_ai.get("gemini_model", "gemini-2.5-flash"),
+        "gemini_model": raw_ai.get("gemini_model", "gemini-4-neon"),
         "gemini_api_key": "",
         "gemini_api_key_masked": _mask_secret(gem_key),
         "has_gemini_key": bool(gem_key),
@@ -187,5 +187,11 @@ def sanitize_project_out(project: Project) -> ProjectOut:
         "openai_api_key": "",
         "openai_api_key_masked": _mask_secret(oai_key),
         "has_openai_key": bool(oai_key),
+        "daily_token_limit": int(raw_ai.get("daily_token_limit") or 0),
+        "monthly_token_limit": int(raw_ai.get("monthly_token_limit") or 0),
+        "daily_call_limit": int(raw_ai.get("daily_call_limit") or 0),
+        "max_output_tokens": int(raw_ai.get("max_output_tokens") or 2048),
+        "synced_gemini_models": raw_ai.get("synced_gemini_models") or [],
+        "synced_openai_models": raw_ai.get("synced_openai_models") or [],
     }
     return out
