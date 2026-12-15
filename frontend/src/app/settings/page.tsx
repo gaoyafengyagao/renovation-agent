@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, BellRing, Bot, Gauge, Lock, RefreshCw, Ruler, Save, Send } from "lucide-react";
+import { Activity, BellRing, Bot, Check, Gauge, Lock, Palette, RefreshCw, Ruler, Save, Send } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, setAuthToken } from "@/lib/api";
+import { THEMES } from "@/lib/themes";
 import type { AiModelOption, AiUsageSummary, AuthStatus, Room } from "@/lib/types";
 
 const DEFAULT_GEMINI_MODELS: AiModelOption[] = [
@@ -27,7 +28,7 @@ const DEFAULT_OPENAI_MODELS: AiModelOption[] = [
 ];
 
 export default function SettingsPage() {
-  const { activeProject, reloadProjects, userRole, authEnabled, isOwner, notify } = useProject();
+  const { activeProject, reloadProjects, userRole, authEnabled, isOwner, notify, theme, setTheme } = useProject();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [saveMsg, setSaveMsg] = useState("");
   const [webhookMsg, setWebhookMsg] = useState("");
@@ -306,6 +307,52 @@ export default function SettingsPage() {
           当前为【家庭成员】只读权限，仅【主理人】口令可修改 AI 密钥、推送 Webhook、口令保护与房间尺寸配置。
         </div>
       )}
+
+      {/* Appearance Theme Switcher (4 Themes, Instant Local Persistence) */}
+      <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-100 flex items-center gap-2">
+            <Palette className="w-4 h-4 text-cyan-400" />
+            界面视觉主题（4 种风格即时切换）
+          </h2>
+          <span className="text-[11px] text-slate-400">支持深空科幻暗色与强光工地白昼浅色，自动记忆在当前设备</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {THEMES.map((item) => {
+            const active = theme === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTheme(item.id)}
+                className={`p-3 rounded-xl border text-left transition ${
+                  active
+                    ? "border-cyan-400/70 bg-cyan-500/15 shadow-[0_0_18px_rgba(34,211,238,0.18)]"
+                    : "border-slate-700/70 bg-[#060b19]/70 hover:border-cyan-500/40"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-5 h-5 rounded-lg border border-white/25 shrink-0 shadow-sm"
+                      style={{
+                        background: `linear-gradient(135deg, ${item.swatch}, ${item.swatchSecondary})`,
+                      }}
+                    />
+                    <span className="font-semibold text-sm text-slate-100">{item.name}</span>
+                  </div>
+                  {active && (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/35">
+                      <Check className="w-3 h-3" /> 使用中
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1.5">{item.tagline}</div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       <form onSubmit={handleSaveConfig} className="space-y-6">
         {/* AI Provider Adapter */}

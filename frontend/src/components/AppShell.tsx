@@ -18,6 +18,7 @@ import {
   Lock,
   LogOut,
   MoreHorizontal,
+  Palette,
   Plus,
   Refrigerator,
   Settings,
@@ -27,6 +28,13 @@ import {
   X,
 } from "lucide-react";
 import { api, getActiveProjectId, setActiveProjectId, setAuthToken } from "@/lib/api";
+import {
+  THEMES,
+  applyThemeToDocument,
+  getThemeOption,
+  readStoredTheme,
+  type ThemeId,
+} from "@/lib/themes";
 import type { AuthStatus, Project } from "@/lib/types";
 
 export interface ConfirmOptions {
@@ -54,6 +62,8 @@ interface ProjectContextValue {
   isOwner: boolean;
   notify: (message: string, type?: "error" | "success" | "info") => void;
   requestConfirm: (opts: ConfirmOptions) => void;
+  theme: ThemeId;
+  setTheme: (id: ThemeId) => void;
 }
 
 const ProjectContext = createContext<ProjectContextValue>({
@@ -67,6 +77,8 @@ const ProjectContext = createContext<ProjectContextValue>({
   isOwner: true,
   notify: () => {},
   requestConfirm: () => {},
+  theme: "sci-cyan",
+  setTheme: () => {},
 });
 
 export function useProject() {
@@ -107,6 +119,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [savingProject, setSavingProject] = useState(false);
   const [projectActionError, setProjectActionError] = useState("");
   const [showMobileMore, setShowMobileMore] = useState(false);
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
+  const [theme, setThemeState] = useState<ThemeId>("sci-cyan");
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [passcodeInput, setPasscodeInput] = useState("");
   const [authError, setAuthError] = useState("");
@@ -121,6 +135,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
   }, []);
+
+  useEffect(() => {
+    const stored = readStoredTheme();
+    setThemeState(stored);
+    applyThemeToDocument(stored);
+  }, []);
+
+  const setTheme = useCallback(
+    (nextId: ThemeId) => {
+      setThemeState(nextId);
+      applyThemeToDocument(nextId);
+      setShowThemeMenu(false);
+      const opt = getThemeOption(nextId);
+      notify(`已切换至「${opt.name}」主题`, "success");
+    },
+    [notify]
+  );
 
   const requestConfirm = useCallback((opts: ConfirmOptions) => {
     setConfirmState(opts);
@@ -393,6 +424,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         isOwner,
         notify,
         requestConfirm,
+        theme,
+        setTheme,
       }}
     >
       <div className="min-h-screen flex flex-col md:flex-row">
@@ -500,6 +533,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
+          {/* Quick 4-Theme Switcher */}
+          <div className="px-3 py-2.5 border-t border-cyan-500/15 space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <Palette className="w-3 h-3 text-cyan-400" /> UI THEME
+              </span>
+              <span className="text-cyan-300/90">{getThemeOption(theme).name}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {THEMES.map((item) => {
+                const active = theme === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTheme(item.id)}
+                    title={item.tagline}
+                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition text-left ${
+                      active
+                        ? "border-cyan-400/50 bg-cyan-500/15 text-slate-100 shadow-sm"
+                        : "border-slate-700/60 bg-[#060b19]/60 text-slate-400 hover:text-slate-200 hover:border-cyan-500/35"
+                    }`}
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                      style={{
+                        background: `linear-gradient(135deg, ${item.swatch}, ${item.swatchSecondary})`,
+                      }}
+                    />
+                    <span className="truncate">{item.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="p-3 border-t border-cyan-500/15 text-[11px] text-slate-400 flex items-center justify-between">
             <span className="font-mono tracking-wide text-cyan-400/75">
               {authStatus?.auth_enabled
@@ -538,7 +607,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 relative">
+            <button
+              type="button"
+              onClick={() => setShowThemeMenu((v) => !v)}
+              className="p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15"
+              title="切换界面主题"
+              aria-label="切换界面主题"
+            >
+              <Palette className="w-4 h-4" />
+            </button>
+            {showThemeMenu && (
+              <div className="absolute right-0 top-10 w-44 sci-panel rounded-xl p-1.5 shadow-2xl z-40 space-y-1">
+                <div className="px-2 py-1 text-[10px] font-mono text-slate-400 uppercase">选择界面主题</div>
+                {THEMES.map((item) => {
+                  const active = theme === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTheme(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs ${
+                        active
+                          ? "bg-cyan-500/20 text-cyan-200 font-semibold"
+                          : "text-slate-300 hover:bg-cyan-500/10"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{
+                            background: `linear-gradient(135deg, ${item.swatch}, ${item.swatchSecondary})`,
+                          }}
+                        />
+                        {item.name}
+                      </span>
+                      {active && <span className="text-[10px]">✓</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {isOwner && activeProject && (
               <button
                 type="button"
