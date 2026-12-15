@@ -11,7 +11,7 @@ const STATUS_LIST = ["比价中", "已定未付", "已付定金", "已结清", "
 const UNITS = ["㎡", "米", "台", "套", "扇", "块", "桶", "项"];
 
 export default function MaterialsPage() {
-  const { activeProject } = useProject();
+  const { activeProject, isOwner, notify, requestConfirm } = useProject();
   const [data, setData] = useState<MaterialsResponse | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeCat, setActiveCat] = useState("全部");
@@ -108,29 +108,51 @@ export default function MaterialsPage() {
       extra_fee: Number(form.extra_fee),
       paid_amount: Number(form.paid_amount),
     };
-    if (editingId) {
-      await api.patch(`/api/materials/${editingId}`, payload);
-    } else {
-      await api.post(`/api/projects/${activeProject.id}/materials`, payload);
+    try {
+      if (editingId) {
+        await api.patch(`/api/materials/${editingId}`, payload);
+      } else {
+        await api.post(`/api/projects/${activeProject.id}/materials`, payload);
+      }
+      setShowForm(false);
+      resetForm();
+      await loadData();
+      notify(editingId ? "材料记录已更新" : "材料报价已登记", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存材料失败", "error");
     }
-    setShowForm(false);
-    resetForm();
-    await loadData();
   };
 
   const handleQuickStatus = async (item: MaterialPriceItem, status: string) => {
-    await api.patch(`/api/materials/${item.id}`, { status });
-    await loadData();
+    try {
+      await api.patch(`/api/materials/${item.id}`, { status });
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新状态失败", "error");
+    }
   };
 
   const handleSelectWinner = async (id: number) => {
-    await api.post(`/api/materials/${id}/select`);
-    await loadData();
+    try {
+      await api.post(`/api/materials/${id}/select`);
+      await loadData();
+      notify("已选定中标方案并淘汰同组比价项", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "选定方案失败", "error");
+    }
   };
 
-  const handleDelete = async (id: number) => {
-    await api.delete(`/api/materials/${id}`);
-    await loadData();
+  const handleDelete = (item: MaterialPriceItem) => {
+    requestConfirm({
+      title: "确认删除该材料记录？",
+      description: `删除「${item.name}」后将不再参与预算统计。`,
+      confirmLabel: "确认删除",
+      onConfirm: async () => {
+        await api.delete(`/api/materials/${item.id}`);
+        await loadData();
+        notify("材料记录已删除", "success");
+      },
+    });
   };
 
   const handleExportCsv = () => {
@@ -352,9 +374,11 @@ export default function MaterialsPage() {
                   <button onClick={() => handleOpenEdit(it)} className="text-slate-400 hover:text-cyan-300" title="编辑">
                     <Edit3 className="w-4 h-4 inline" />
                   </button>
-                  <button onClick={() => handleDelete(it.id)} className="text-slate-400 hover:text-rose-400" title="删除">
-                    <Trash2 className="w-4 h-4 inline" />
-                  </button>
+                  {isOwner && (
+                    <button onClick={() => handleDelete(it)} className="text-slate-400 hover:text-rose-400" title="删除">
+                      <Trash2 className="w-4 h-4 inline" />
+                    </button>
+                  )}
                 </td>
               </tr>
               );
@@ -412,9 +436,11 @@ export default function MaterialsPage() {
                 <button onClick={() => handleOpenEdit(it)} className="text-cyan-300 font-medium">
                   编辑
                 </button>
-                <button onClick={() => handleDelete(it.id)} className="text-rose-400">
-                  删除
-                </button>
+                {isOwner && (
+                  <button onClick={() => handleDelete(it)} className="text-rose-400">
+                    删除
+                  </button>
+                )}
               </div>
             </div>
           </div>

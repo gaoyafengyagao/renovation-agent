@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { BellRing, Bot, Gauge, Lock, RefreshCw, Ruler, Save, Send } from "lucide-react";
+import { Activity, BellRing, Bot, Gauge, Lock, RefreshCw, Ruler, Save, Send } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, setAuthToken } from "@/lib/api";
 import type { AiModelOption, AiUsageSummary, AuthStatus, Room } from "@/lib/types";
@@ -27,12 +27,21 @@ const DEFAULT_OPENAI_MODELS: AiModelOption[] = [
 ];
 
 export default function SettingsPage() {
-  const { activeProject, reloadProjects, userRole, authEnabled } = useProject();
+  const { activeProject, reloadProjects, userRole, authEnabled, isOwner, notify } = useProject();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [saveMsg, setSaveMsg] = useState("");
   const [webhookMsg, setWebhookMsg] = useState("");
   const [syncingModels, setSyncingModels] = useState(false);
   const [syncMsg, setSyncMsg] = useState("");
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{
+    ok: boolean;
+    provider: string;
+    model: string;
+    latency_ms: number;
+    reply: string;
+    error: string;
+  } | null>(null);
   const [customModelMode, setCustomModelMode] = useState(false);
   const [geminiModels, setGeminiModels] = useState<AiModelOption[]>(DEFAULT_GEMINI_MODELS);
   const [openaiModels, setOpenaiModels] = useState<AiModelOption[]>(DEFAULT_OPENAI_MODELS);
@@ -124,19 +133,24 @@ export default function SettingsPage() {
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject) return;
-    await api.patch(`/api/projects/${activeProject.id}`, {
-      ai_config: {
-        ...aiConfig,
-        daily_token_limit: Number(aiConfig.daily_token_limit || 0),
-        monthly_token_limit: Number(aiConfig.monthly_token_limit || 0),
-        daily_call_limit: Number(aiConfig.daily_call_limit || 0),
-        max_output_tokens: Number(aiConfig.max_output_tokens || 2048),
-      },
-      webhook_config: webhookConfig,
-    });
-    await reloadProjects();
-    setSaveMsg("模型、限额与推送配置已保存！");
-    setTimeout(() => setSaveMsg(""), 2500);
+    try {
+      await api.patch(`/api/projects/${activeProject.id}`, {
+        ai_config: {
+          ...aiConfig,
+          daily_token_limit: Number(aiConfig.daily_token_limit || 0),
+          monthly_token_limit: Number(aiConfig.monthly_token_limit || 0),
+          daily_call_limit: Number(aiConfig.daily_call_limit || 0),
+          max_output_tokens: Number(aiConfig.max_output_tokens || 2048),
+        },
+        webhook_config: webhookConfig,
+      });
+      await reloadProjects();
+      setSaveMsg("模型、限额与推送配置已保存！");
+      notify("模型、限额与推送配置已保存", "success");
+      setTimeout(() => setSaveMsg(""), 2500);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存全局配置失败", "error");
+    }
   };
 
   const handleSyncModels = async () => {
@@ -152,8 +166,10 @@ export default function SettingsPage() {
       }>(`/api/projects/${activeProject.id}/ai-models/sync`, {
         provider: aiConfig.provider,
         gemini_api_key: aiConfig.gemini_api_key || undefined,
+        gemini_model: aiConfig.gemini_model || undefined,
         openai_base_url: aiConfig.openai_base_url || undefined,
         openai_api_key: aiConfig.openai_api_key || undefined,
+        openai_model: aiConfig.openai_model || undefined,
       });
       if (res.provider === "gemini" && res.models.length > 0) {
         setGeminiModels(res.models);
@@ -172,24 +188,66 @@ export default function SettingsPage() {
     }
   };
 
+  const handleTestAiConnectivity = async () => {
+    if (!activeProject) return;
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        provider: string;
+        model: string;
+        latency_ms: number;
+        reply: string;
+        error: string;
+      }>(`/api/projects/${activeProject.id}/ai-test`, {
+        provider: aiConfig.provider,
+        gemini_api_key: aiConfig.gemini_api_key || undefined,
+        gemini_model: aiConfig.gemini_model || undefined,
+        openai_base_url: aiConfig.openai_base_url || undefined,
+        openai_api_key: aiConfig.openai_api_key || undefined,
+        openai_model: aiConfig.openai_model || undefined,
+      });
+      setAiTestResult(res);
+      notify(res.ok ? `模型连通正常 (${res.latency_ms}ms)` : `模型连通失败：${res.error}`, res.ok ? "success" : "error");
+      const usageRes = await api.get<AiUsageSummary>(`/api/projects/${activeProject.id}/ai-usage`);
+      setAiUsage(usageRes);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "模型连通性测试失败";
+      notify(msg, "error");
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   const handleTestWebhook = async () => {
     if (!activeProject) return;
-    await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
-    const res = await api.post<{ sent_channels: string[] }>(`/api/projects/${activeProject.id}/webhook-test`);
-    setWebhookMsg(`已触发推送通道：${res.sent_channels.join(", ")}`);
+    try {
+      await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
+      const res = await api.post<{ sent_channels: string[] }>(`/api/projects/${activeProject.id}/webhook-test`);
+      setWebhookMsg(`已触发推送通道：${res.sent_channels.join(", ")}`);
+      notify("测试推送已触发", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "测试推送失败", "error");
+    }
   };
 
   const handleSendDailyDigest = async () => {
     if (!activeProject) return;
-    await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
-    const res = await api.post<{ title: string; body: string; sent_channels: string[] }>(
-      `/api/projects/${activeProject.id}/daily-digest`
-    );
-    setWebhookMsg(
-      res.title
-        ? `已生成并发送今日日报（${res.sent_channels.join(", ")}）：${res.body.replace(/\n/g, " | ")}`
-        : "今日暂无待办预警项。"
-    );
+    try {
+      await api.patch(`/api/projects/${activeProject.id}`, { webhook_config: webhookConfig });
+      const res = await api.post<{ title: string; body: string; sent_channels: string[] }>(
+        `/api/projects/${activeProject.id}/daily-digest`
+      );
+      setWebhookMsg(
+        res.title
+          ? `已生成并发送今日日报（${res.sent_channels.join(", ")}）：${res.body.replace(/\n/g, " | ")}`
+          : "今日暂无待办预警项。"
+      );
+      notify(res.title ? "今日日报已发送" : "今日暂无待办预警项", "info");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "发送日报失败", "error");
+    }
   };
 
   const handleSaveAuth = async (e: React.FormEvent) => {
@@ -216,12 +274,17 @@ export default function SettingsPage() {
   const handleSaveRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRoom) return;
-    await api.patch(`/api/rooms/${editingRoom.id}`, {
-      dimensions: editingRoom.dimensions,
-      notes: editingRoom.notes,
-    });
-    setEditingRoom(null);
-    await loadData();
+    try {
+      await api.patch(`/api/rooms/${editingRoom.id}`, {
+        dimensions: editingRoom.dimensions,
+        notes: editingRoom.notes,
+      });
+      setEditingRoom(null);
+      await loadData();
+      notify("空间尺寸已保存，并已自动重算家具家电尺寸防呆", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存空间尺寸失败", "error");
+    }
   };
 
   if (!activeProject) return null;
@@ -247,10 +310,41 @@ export default function SettingsPage() {
       <form onSubmit={handleSaveConfig} className="space-y-6">
         {/* AI Provider Adapter */}
         <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-4">
-          <h2 className="font-bold text-slate-100 flex items-center gap-2">
-            <Bot className="w-4 h-4 text-cyan-400" />
-            多模型 AI 适配层设置
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-100 flex items-center gap-2">
+              <Bot className="w-4 h-4 text-cyan-400" />
+              多模型 AI 适配层设置
+            </h2>
+            <button
+              type="button"
+              disabled={!isOwner || testingAi}
+              onClick={handleTestAiConnectivity}
+              title={!isOwner ? "仅主理人可测试模型连通性" : undefined}
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-medium disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <Activity className={`w-3.5 h-3.5 ${testingAi ? "animate-pulse" : ""}`} />
+              {testingAi ? "正在测试连通..." : "模型连通性测试"}
+            </button>
+          </div>
+          {aiTestResult && (
+            <div
+              className={`rounded-xl px-3.5 py-2.5 text-xs border ${
+                aiTestResult.ok
+                  ? "bg-emerald-500/10 border-emerald-400/35 text-emerald-200"
+                  : "bg-rose-500/10 border-rose-400/35 text-rose-200"
+              }`}
+            >
+              <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {aiTestResult.ok ? "✅ 连通成功" : "❌ 连通失败"} · {aiTestResult.provider} ({aiTestResult.model || "-"})
+                </span>
+                <span className="font-mono tabular-nums">{aiTestResult.latency_ms} ms</span>
+              </div>
+              <div className="mt-1 opacity-90">
+                {aiTestResult.ok ? `响应内容：${aiTestResult.reply}` : `错误详情：${aiTestResult.error}`}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
             {[
               { id: "demo", title: "离线智能规则演示", desc: "零配置即可体验巡检与审价流" },
@@ -574,6 +668,75 @@ export default function SettingsPage() {
               </div>
             </div>
           )}
+
+          {/* Recent AI Usage Detailed Logs */}
+          <div className="sci-subcard rounded-xl p-3.5 space-y-2.5 border border-cyan-500/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-cyan-400" />
+                近期 AI 调用明细日志（最近 10 次）
+              </div>
+              {aiUsage && (
+                <div className="text-[11px] text-slate-400 tabular-nums">
+                  累计今日 {aiUsage.today_calls} 次 / {aiUsage.today_tokens.toLocaleString()} Tokens · 本月{" "}
+                  {aiUsage.month_calls} 次
+                </div>
+              )}
+            </div>
+            {!aiUsage || aiUsage.recent_logs.length === 0 ? (
+              <div className="text-xs text-slate-400 py-2">
+                暂无外部大模型调用记录（使用演示引擎不消耗 Token，点击上方“模型连通性测试”或执行一次真实调用后在此展示明细）。
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse tabular-nums">
+                  <thead>
+                    <tr className="border-b border-cyan-500/20 text-slate-400">
+                      <th className="py-1.5 pr-3 font-medium">时间</th>
+                      <th className="py-1.5 pr-3 font-medium">功能模块</th>
+                      <th className="py-1.5 pr-3 font-medium">引擎 / 模型</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">输入</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">输出</th>
+                      <th className="py-1.5 font-medium text-right">总 Token</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {aiUsage.recent_logs.map((log) => {
+                      const featLabel: Record<string, string> = {
+                        inspection: "拍照巡检",
+                        quote_audit: "报价审价",
+                        quick_note: "首页速记",
+                        hidden_work_query: "隐蔽档案检索",
+                        connectivity_test: "连通性测试",
+                      };
+                      return (
+                        <tr key={log.id} className="text-slate-200">
+                          <td className="py-1.5 pr-3 text-slate-400 whitespace-nowrap">
+                            {new Date(log.created_at).toLocaleString()}
+                          </td>
+                          <td className="py-1.5 pr-3 whitespace-nowrap">
+                            {featLabel[log.feature] || log.feature}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-[11px] text-cyan-300">
+                            {log.provider}:{log.model}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right text-slate-400">
+                            {log.prompt_tokens.toLocaleString()}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right text-slate-400">
+                            {log.completion_tokens.toLocaleString()}
+                          </td>
+                          <td className="py-1.5 text-right font-semibold text-slate-100">
+                            {log.total_tokens.toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Webhook Push */}
@@ -586,15 +749,17 @@ export default function SettingsPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={handleTestWebhook}
-                className="text-xs px-3 py-1.5 rounded-lg border border-cyan-500/30 bg-[#060b19]/80 text-cyan-200 hover:bg-cyan-500/15 font-medium"
+                className="text-xs px-3 py-1.5 rounded-lg border border-cyan-500/30 bg-[#060b19]/80 text-cyan-200 hover:bg-cyan-500/15 font-medium disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 发送测试推送
               </button>
               <button
                 type="button"
+                disabled={!isOwner}
                 onClick={handleSendDailyDigest}
-                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-400/35 hover:bg-amber-500/25 font-medium"
+                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-400/35 hover:bg-amber-500/25 font-medium disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Send className="w-3.5 h-3.5" /> 立即发今日日报
               </button>
@@ -632,8 +797,13 @@ export default function SettingsPage() {
         </section>
 
         <div className="flex items-center gap-3">
-          <button type="submit" className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl sci-btn-primary text-sm">
-            <Save className="w-4 h-4" /> 保存全局配置
+          <button
+            type="submit"
+            disabled={!isOwner}
+            title={!isOwner ? "仅主理人可保存全局配置" : undefined}
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl sci-btn-primary text-sm disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <Save className="w-4 h-4" /> {isOwner ? "保存全局配置" : "仅主理人可保存"}
           </button>
           {saveMsg && <span className="text-sm text-emerald-400 font-medium">{saveMsg}</span>}
         </div>
@@ -704,8 +874,13 @@ export default function SettingsPage() {
           </div>
         )}
         <div className="flex items-center gap-3">
-          <button type="submit" className="px-4 py-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold">
-            更新安全设置
+          <button
+            type="submit"
+            disabled={!isOwner}
+            title={!isOwner ? "仅主理人可修改安全设置" : undefined}
+            className="px-4 py-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {isOwner ? "更新安全设置" : "仅主理人可修改"}
           </button>
           {authMsg && <span className="text-xs text-cyan-300 font-medium">{authMsg}</span>}
         </div>
@@ -722,21 +897,29 @@ export default function SettingsPage() {
             <div key={r.id} className="p-3 rounded-xl sci-subcard text-xs space-y-1.5">
               <div className="flex items-center justify-between font-semibold text-slate-100 text-sm">
                 <span>{r.name}</span>
-                <button
-                  onClick={() => setEditingRoom(JSON.parse(JSON.stringify(r)))}
-                  className="text-xs text-cyan-300 hover:underline"
-                >
-                  修改尺寸
-                </button>
+                {isOwner && (
+                  <button
+                    onClick={() => setEditingRoom(JSON.parse(JSON.stringify(r)))}
+                    className="text-xs text-cyan-300 hover:underline"
+                  >
+                    修改尺寸
+                  </button>
+                )}
               </div>
               <div className="text-slate-300 tabular-nums">
                 长×宽×高：{r.dimensions?.length_mm || "-"} × {r.dimensions?.width_mm || "-"} ×{" "}
                 {r.dimensions?.ceiling_height_mm || "-"} mm
               </div>
               <div className="text-slate-400 tabular-nums">
-                预留位：{r.dimensions?.slot_width_mm || "-"} × {r.dimensions?.slot_depth_mm || "-"} mm · 门洞宽：
-                {r.dimensions?.door_width_mm || "-"} mm
+                预留位：{r.dimensions?.slot_width_mm || "-"} × {r.dimensions?.slot_depth_mm || "-"} mm · 门洞：
+                {r.dimensions?.door_width_mm || "-"}×{r.dimensions?.door_height_mm || "-"} mm
               </div>
+              {(r.dimensions?.elevator_width_mm || r.dimensions?.elevator_depth_mm || r.dimensions?.elevator_height_mm) && (
+                <div className="text-cyan-300/80 tabular-nums">
+                  电梯搬运限尺：{r.dimensions?.elevator_width_mm || "-"} × {r.dimensions?.elevator_depth_mm || "-"} ×{" "}
+                  {r.dimensions?.elevator_height_mm || "-"} mm
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -744,8 +927,11 @@ export default function SettingsPage() {
 
       {editingRoom && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleSaveRoom} className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-3 text-sm">
+          <form onSubmit={handleSaveRoom} className="sci-panel rounded-2xl max-w-lg w-full p-5 space-y-3 text-sm max-h-[90vh] overflow-y-auto">
             <h3 className="font-bold text-slate-100">编辑【{editingRoom.name}】实测尺寸 (mm)</h3>
+            <p className="text-xs text-slate-400">
+              补齐门洞宽高与电梯轿厢尺寸后，买装防呆会自动核验大型冰箱/沙发/床垫能否顺利搬运入户。
+            </p>
             <div className="grid grid-cols-2 gap-3">
               {[
                 ["length_mm", "房间长度 (mm)"],
@@ -754,18 +940,27 @@ export default function SettingsPage() {
                 ["slot_width_mm", "预留位宽度 (mm)"],
                 ["slot_depth_mm", "预留位进深 (mm)"],
                 ["door_width_mm", "门洞净宽 (mm)"],
+                ["door_height_mm", "门洞净高 (mm)"],
+                ["elevator_width_mm", "电梯门/轿厢宽 (mm)"],
+                ["elevator_depth_mm", "电梯轿厢深 (mm)"],
+                ["elevator_height_mm", "电梯门/轿厢高 (mm)"],
               ].map(([key, label]) => (
                 <div key={key}>
                   <label className="block text-xs text-slate-300 mb-1">{label}</label>
                   <input
                     type="number"
+                    min={0}
                     value={editingRoom.dimensions?.[key] || ""}
-                    onChange={(e) =>
-                      setEditingRoom({
-                        ...editingRoom,
-                        dimensions: { ...editingRoom.dimensions, [key]: Number(e.target.value) },
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextDims = { ...(editingRoom.dimensions || {}) };
+                      const val = Number(e.target.value);
+                      if (!e.target.value || val <= 0) {
+                        delete nextDims[key];
+                      } else {
+                        nextDims[key] = val;
+                      }
+                      setEditingRoom({ ...editingRoom, dimensions: nextDims });
+                    }}
                     className="w-full border rounded-lg px-3 py-1.5"
                   />
                 </div>

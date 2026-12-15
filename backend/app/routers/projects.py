@@ -16,7 +16,7 @@ from ..schemas import (
     RoomOut,
     RoomUpdate,
 )
-from ..services.ai_adapter import get_ai_usage_summary, sync_provider_models
+from ..services.ai_adapter import get_ai_usage_summary, sync_provider_models, test_ai_connectivity
 from ..services.auth import require_owner, sanitize_project_out
 from ..services.dag_engine import evaluate_alerts_and_milestones, recalculate_schedule
 from ..services.dimension_checker import check_appliance_dimensions
@@ -131,6 +131,24 @@ def sync_project_ai_models(
         project.ai_config = merged_ai
         db.commit()
     return res
+
+
+@router.post("/projects/{project_id}/ai-test", response_model=dict)
+def test_project_ai_connectivity(
+    project_id: int,
+    payload: AiModelSyncRequest,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return test_ai_connectivity(
+        project.ai_config,
+        payload.model_dump(exclude_none=True),
+        db=db,
+        project_id=project_id,
+    )
 
 
 @router.get("/projects/{project_id}/ai-usage", response_model=dict)

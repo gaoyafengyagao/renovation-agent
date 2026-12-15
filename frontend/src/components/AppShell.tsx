@@ -4,12 +4,15 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   CheckSquare,
   Cpu,
   Edit3,
   FileImage,
   FolderLock,
+  Info,
   LayoutDashboard,
   Lightbulb,
   Lock,
@@ -26,6 +29,20 @@ import {
 import { api, getActiveProjectId, setActiveProjectId, setAuthToken } from "@/lib/api";
 import type { AuthStatus, Project } from "@/lib/types";
 
+export interface ConfirmOptions {
+  title: string;
+  description?: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => Promise<void> | void;
+}
+
+interface ToastItem {
+  id: number;
+  type: "error" | "success" | "info";
+  message: string;
+}
+
 interface ProjectContextValue {
   projects: Project[];
   activeProject: Project | null;
@@ -34,6 +51,9 @@ interface ProjectContextValue {
   loading: boolean;
   userRole: "owner" | "member" | null;
   authEnabled: boolean;
+  isOwner: boolean;
+  notify: (message: string, type?: "error" | "success" | "info") => void;
+  requestConfirm: (opts: ConfirmOptions) => void;
 }
 
 const ProjectContext = createContext<ProjectContextValue>({
@@ -44,6 +64,9 @@ const ProjectContext = createContext<ProjectContextValue>({
   loading: true,
   userRole: "owner",
   authEnabled: false,
+  isOwner: true,
+  notify: () => {},
+  requestConfirm: () => {},
 });
 
 export function useProject() {
@@ -87,6 +110,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [passcodeInput, setPasscodeInput] = useState("");
   const [authError, setAuthError] = useState("");
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmState, setConfirmState] = useState<ConfirmOptions | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const notify = useCallback((message: string, type: "error" | "success" | "info" = "info") => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const requestConfirm = useCallback((opts: ConfirmOptions) => {
+    setConfirmState(opts);
+  }, []);
+
+  useEffect(() => {
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "请求失败，请检查网络或权限";
+      if (msg) {
+        notify(msg, "error");
+      }
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    return () => window.removeEventListener("unhandledrejection", onUnhandled);
+  }, [notify]);
 
   const [newForm, setNewForm] = useState({
     name: "",
@@ -317,6 +367,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const isOwner = !authStatus?.auth_enabled || authStatus.role === "owner";
 
+  const handleConfirmSubmit = async () => {
+    if (!confirmState) return;
+    setConfirmBusy(true);
+    try {
+      await confirmState.onConfirm();
+      setConfirmState(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "操作失败", "error");
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   return (
     <ProjectContext.Provider
       value={{
@@ -327,6 +390,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         loading,
         userRole: authStatus?.role ?? "owner",
         authEnabled: Boolean(authStatus?.auth_enabled),
+        isOwner,
+        notify,
+        requestConfirm,
       }}
     >
       <div className="min-h-screen flex flex-col md:flex-row">
@@ -905,6 +971,93 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Global Reusable Confirm Dialog */}
+      {confirmState && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !confirmBusy && setConfirmState(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="sci-panel rounded-2xl max-w-sm w-full p-5 space-y-4 border-cyan-400/35 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  confirmState.danger !== false
+                    ? "bg-rose-500/15 text-rose-300 border border-rose-400/35"
+                    : "bg-cyan-500/15 text-cyan-300 border border-cyan-400/35"
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-100">{confirmState.title}</h3>
+                {confirmState.description && (
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{confirmState.description}</p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmState(null)}
+                className="px-3.5 py-1.5 rounded-lg text-xs text-slate-400 hover:bg-slate-800 disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={handleConfirmSubmit}
+                className={`px-4 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 ${
+                  confirmState.danger !== false
+                    ? "bg-rose-500/25 border border-rose-400/50 text-rose-200 hover:bg-rose-500/35"
+                    : "sci-btn-primary"
+                }`}
+              >
+                {confirmBusy ? "处理中..." : confirmState.confirmLabel || "确认执行"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Toast Stack */}
+      {toasts.length > 0 && (
+        <div className="fixed top-4 right-4 z-[70] space-y-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto rounded-xl px-3.5 py-2.5 text-xs shadow-xl border backdrop-blur-md flex items-start gap-2 ${
+                t.type === "error"
+                  ? "bg-rose-950/90 border-rose-400/45 text-rose-100"
+                  : t.type === "success"
+                  ? "bg-emerald-950/90 border-emerald-400/45 text-emerald-100"
+                  : "bg-[#0b1426]/95 border-cyan-400/45 text-cyan-100"
+              }`}
+            >
+              {t.type === "error" ? (
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              ) : t.type === "success" ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+              )}
+              <span className="flex-1 leading-relaxed">{t.message}</span>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                className="text-slate-400 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </ProjectContext.Provider>

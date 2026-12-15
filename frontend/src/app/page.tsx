@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -13,9 +13,11 @@ import {
   RefreshCw,
   Sparkles,
   Wallet,
+  X,
 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api } from "@/lib/api";
+import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type {
   ApplianceItem,
   BudgetOverview,
@@ -25,7 +27,7 @@ import type {
 } from "@/lib/types";
 
 export default function DashboardPage() {
-  const { activeProject, loading } = useProject();
+  const { activeProject, loading, notify } = useProject();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [appliances, setAppliances] = useState<ApplianceItem[]>([]);
   const [issues, setIssues] = useState<RectificationIssue[]>([]);
@@ -33,11 +35,17 @@ export default function DashboardPage() {
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Quick note (Voice / Text)
+  // Quick note (Voice / Text / Photo)
   const [noteText, setNoteText] = useState("");
+  const [noteImages, setNoteImages] = useState<string[]>([]);
+  const [uploadingNotePhoto, setUploadingNotePhoto] = useState(false);
+  const notePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [listening, setListening] = useState(false);
   const [notePreview, setNotePreview] = useState<Record<string, unknown> | null>(null);
   const [noteStatus, setNoteStatus] = useState("");
+  const [noteDraftRestored, setNoteDraftRestored] = useState(false);
+
+  const quickNoteDraftKey = activeProject ? `reno_draft_quick_note_${activeProject.id}` : "";
 
   const loadAll = useCallback(async () => {
     if (!activeProject) return;
@@ -60,6 +68,25 @@ export default function DashboardPage() {
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    if (!quickNoteDraftKey) return;
+    const saved = readDraft<{ noteText?: string; noteImages?: string[] }>(quickNoteDraftKey);
+    if (saved && (saved.noteText || (saved.noteImages && saved.noteImages.length > 0))) {
+      setNoteText(saved.noteText || "");
+      setNoteImages(saved.noteImages || []);
+      setNoteDraftRestored(true);
+    }
+  }, [quickNoteDraftKey]);
+
+  useEffect(() => {
+    if (!quickNoteDraftKey) return;
+    if (noteText.trim() || noteImages.length > 0) {
+      writeDraft(quickNoteDraftKey, { noteText, noteImages });
+    } else {
+      clearDraft(quickNoteDraftKey);
+    }
+  }, [quickNoteDraftKey, noteText, noteImages]);
+
   const handleRefreshAlerts = async () => {
     if (!activeProject) return;
     setRefreshing(true);
@@ -68,6 +95,9 @@ export default function DashboardPage() {
         `/api/projects/${activeProject.id}/notifications/refresh`
       );
       setNotifs(updated);
+      notify("已完成排期与主动预警重算", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "重算失败", "error");
     } finally {
       setRefreshing(false);
     }
@@ -113,31 +143,67 @@ export default function DashboardPage() {
     recognition.start();
   };
 
-  const handleParseNote = async (commit: boolean, target: "auto" | "material" | "budget" | "idea" = "auto") => {
-    if (!activeProject || !noteText.trim()) return;
+  const handleQuickNotePhotoUpload = async (fileList: FileList | null) => {
+    if (!activeProject || !fileList || fileList.length === 0) return;
+    setUploadingNotePhoto(true);
+    try {
+      const fd = new FormData();
+      for (const f of Array.from(fileList)) {
+        const compressed = await compressImageIfNeeded(f);
+        fd.append("files", compressed);
+      }
+      const res = await api.upload<{ image_urls: string[] }>(
+        `/api/projects/${activeProject.id}/quick-note/upload`,
+        fd
+      );
+      setNoteImages((prev) => [...prev, ...(res.image_urls || [])]);
+      notify(`已上传 ${res.image_urls?.length || 0} 张随手拍照片`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "随手拍上传失败", "error");
+    } finally {
+      setUploadingNotePhoto(false);
+      if (notePhotoInputRef.current) notePhotoInputRef.current.value = "";
+    }
+  };
+
+  const handleParseNote = async (
+    commit: boolean,
+    target: "auto" | "material" | "budget" | "idea" | "rectification" = "auto"
+  ) => {
+    const trimmed = noteText.trim();
+    if (!activeProject || (!trimmed && noteImages.length === 0)) return;
+    const effectiveText = trimmed || "现场随手拍记录";
     setNoteStatus(commit ? "正在归档入库..." : "AI 正在解析归类...");
     try {
       const res = await api.post<{ parsed: Record<string, unknown>; committed: { type: string } | null }>(
         `/api/projects/${activeProject.id}/quick-note?commit=${commit}&target=${target}`,
-        { text: noteText.trim() }
+        { text: effectiveText, image_urls: noteImages }
       );
       if (commit) {
         setNotePreview(null);
         setNoteText("");
-        setNoteStatus(
+        setNoteImages([]);
+        setNoteDraftRestored(false);
+        if (quickNoteDraftKey) clearDraft(quickNoteDraftKey);
+        const msg =
           res.committed?.type === "material_item"
             ? "已归档至【材料价格台账】（避免重复记账）！"
             : res.committed?.type === "idea"
             ? "已收入【装修巧思灵感库】！"
-            : "已成功归档入库！"
-        );
+            : res.committed?.type === "rectification_issue"
+            ? "已生成【整改工单】待跟进！"
+            : "已成功归档入库！";
+        setNoteStatus(msg);
+        notify(msg, "success");
         await loadAll();
       } else {
         setNotePreview(res.parsed);
         setNoteStatus("");
       }
     } catch (e) {
-      setNoteStatus((e as Error).message);
+      const errMsg = (e as Error).message;
+      setNoteStatus(errMsg);
+      notify(errMsg, "error");
     }
   };
 
@@ -187,7 +253,7 @@ export default function DashboardPage() {
 
       {/* KPI Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-        <div className="sci-panel sci-panel-hover rounded-2xl p-4 relative overflow-hidden">
+        <Link href="/tasks" className="sci-panel sci-panel-hover rounded-2xl p-4 relative overflow-hidden block">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>整体施工进度</span>
             <CheckCircle2 className="w-4 h-4 text-cyan-400" />
@@ -202,9 +268,9 @@ export default function DashboardPage() {
           <div className="text-xs text-slate-400 mt-1.5 tabular-nums">
             已验收 {acceptedCount} / {tasks.length} 项工序
           </div>
-        </div>
+        </Link>
 
-        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+        <Link href="/inspect?tab=rectify" className="sci-panel sci-panel-hover rounded-2xl p-4 block">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>待整改隐患</span>
             <AlertTriangle className={`w-4 h-4 ${highIssues.length > 0 ? "text-rose-400" : "text-amber-400"}`} />
@@ -213,18 +279,18 @@ export default function DashboardPage() {
           <div className={`text-xs mt-1 ${highIssues.length > 0 ? "text-rose-400" : "text-emerald-400"}`}>
             {highIssues.length > 0 ? `含 ${highIssues.length} 项高风险卡点` : "暂无高风险卡点"}
           </div>
-        </div>
+        </Link>
 
-        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+        <Link href="/inspect" className="sci-panel sci-panel-hover rounded-2xl p-4 block">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>未读主动预警</span>
             <Bell className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-2xl font-bold text-slate-100 tabular-nums">{unreadNotifs.length}</div>
           <div className="text-xs text-slate-400 mt-1">采购倒计时 & 进场交底</div>
-        </div>
+        </Link>
 
-        <div className="sci-panel sci-panel-hover rounded-2xl p-4">
+        <Link href="/budget" className="sci-panel sci-panel-hover rounded-2xl p-4 block">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>已付 / 总预算</span>
             <Wallet className="w-4 h-4 text-indigo-400" />
@@ -235,7 +301,7 @@ export default function DashboardPage() {
           <div className="text-xs text-slate-400 mt-1 tabular-nums">
             总预算 ¥{(activeProject.total_budget / 10000).toFixed(1)}w
           </div>
-        </div>
+        </Link>
       </div>
 
       {/* Quick Access to Blueprints, Material Pricing & Ideas */}
@@ -274,9 +340,31 @@ export default function DashboardPage() {
 
       {/* Mobile-friendly Quick Voice/Text Note */}
       <section className="rounded-2xl p-4 md:p-5 border border-cyan-400/35 bg-gradient-to-r from-[#0a1d3a]/90 via-[#0d2247]/90 to-[#1a1845]/90 shadow-[0_0_30px_rgba(6,182,212,0.16)]">
-        <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200 mb-2.5">
-          <Sparkles className="w-4 h-4 text-cyan-400" />
-          NEURAL QUICK-NOTE // 工地语音与口语极简速记
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200">
+            <Sparkles className="w-4 h-4 text-cyan-400" />
+            NEURAL QUICK-NOTE // 工地语音、随手拍与极简速记
+          </div>
+          {(noteText.trim() || noteImages.length > 0) && (
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="text-cyan-300/80">
+                {noteDraftRestored ? "已从弱网草稿恢复" : "已自动暂存本地草稿"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNoteText("");
+                  setNoteImages([]);
+                  setNotePreview(null);
+                  setNoteDraftRestored(false);
+                  if (quickNoteDraftKey) clearDraft(quickNoteDraftKey);
+                }}
+                className="text-slate-400 hover:text-rose-300"
+              >
+                清空草稿
+              </button>
+            </div>
+          )}
         </div>
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="flex-1 flex items-center bg-[#040915]/90 border border-cyan-500/30 rounded-xl px-3 py-2 text-slate-100">
@@ -286,10 +374,27 @@ export default function DashboardPage() {
               placeholder="例如：主卫墙砖发现两块空鼓明天重贴 / 今天买开关插座花了1850元"
               className="flex-1 bg-transparent border-0 text-sm focus:outline-none focus:ring-0"
             />
+            <input
+              ref={notePhotoInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => handleQuickNotePhotoUpload(e.target.files)}
+            />
+            <button
+              type="button"
+              onClick={() => notePhotoInputRef.current?.click()}
+              disabled={uploadingNotePhoto}
+              className="ml-1.5 p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-50"
+              title="随手拍上传照片"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={handleVoiceInput}
-              className={`ml-2 p-1.5 rounded-lg ${listening ? "bg-rose-500/20 text-rose-300 animate-pulse" : "text-cyan-300 hover:bg-cyan-500/15"}`}
+              className={`ml-1 p-1.5 rounded-lg ${listening ? "bg-rose-500/20 text-rose-300 animate-pulse" : "text-cyan-300 hover:bg-cyan-500/15"}`}
               title="语音输入"
             >
               <Mic className="w-4 h-4" />
@@ -299,19 +404,46 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => handleParseNote(false)}
-              className="px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-sm font-medium whitespace-nowrap"
+              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0)}
+              className="px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-sm font-medium whitespace-nowrap disabled:opacity-45"
             >
               AI 识别预览
             </button>
             <button
               type="button"
               onClick={() => handleParseNote(true)}
-              className="px-4 py-2 rounded-xl sci-btn-primary text-sm whitespace-nowrap"
+              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0)}
+              className="px-4 py-2 rounded-xl sci-btn-primary text-sm whitespace-nowrap disabled:opacity-45"
             >
               直接归档
             </button>
           </div>
         </div>
+        {noteImages.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {noteImages.map((img, idx) => (
+              <div key={`${img}-${idx}`} className="relative group">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={withBasePath(img)}
+                  alt={`随手拍-${idx + 1}`}
+                  className="w-14 h-14 object-cover rounded-lg border border-cyan-400/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => setNoteImages((prev) => prev.filter((_, i) => i !== idx))}
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-900 border border-rose-400/60 text-rose-300 flex items-center justify-center"
+                  aria-label="移除照片"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))}
+            <span className="text-[11px] text-cyan-300/80">
+              已附 {noteImages.length} 张随手拍（归档到整改工单或巧思库将保留原图）
+            </span>
+          </div>
+        )}
         {noteStatus && <div className="text-xs text-cyan-300 mt-2">{noteStatus}</div>}
         {notePreview && (
           <div className="mt-3 sci-subcard rounded-xl p-3 text-xs space-y-2 border border-cyan-400/30">
@@ -342,19 +474,27 @@ export default function DashboardPage() {
                     </button>
                   </>
                 ) : notePreview.action_type === "idea" ? (
-                  <button
-                    onClick={() => handleParseNote(true, "idea")}
-                    className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
-                  >
-                    存入巧思灵感库
-                  </button>
+                  <>
+                    <button
+                      onClick={() => handleParseNote(true, "idea")}
+                      className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
+                    >
+                      存入巧思灵感库
+                    </button>
+                    <button
+                      onClick={() => handleParseNote(true, "rectification")}
+                      className="px-2.5 py-1 rounded-lg border border-slate-600 bg-slate-800/80 text-slate-200"
+                    >
+                      改为整改工单入库
+                    </button>
+                  </>
                 ) : (
                   <>
                     <button
-                      onClick={() => handleParseNote(true)}
+                      onClick={() => handleParseNote(true, "rectification")}
                       className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
                     >
-                      确认入库
+                      作为整改工单入库
                     </button>
                     <button
                       onClick={() => handleParseNote(true, "idea")}

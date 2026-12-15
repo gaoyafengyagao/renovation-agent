@@ -248,6 +248,8 @@ export interface ShareLink {
   token: string;
   title: string;
   scope_type: string;
+  room_id?: number | null;
+  task_id?: number | null;
   expires_at: string;
   created_at: string;
 }

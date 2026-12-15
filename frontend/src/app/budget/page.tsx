@@ -8,7 +8,7 @@ import { api, compressImageIfNeeded } from "@/lib/api";
 import type { BudgetOverview, MaterialsResponse } from "@/lib/types";
 
 export default function BudgetPage() {
-  const { activeProject } = useProject();
+  const { activeProject, isOwner, authEnabled, notify, requestConfirm } = useProject();
   const [data, setData] = useState<BudgetOverview | null>(null);
   const [matSummary, setMatSummary] = useState<MaterialsResponse["summary"] | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
@@ -50,31 +50,39 @@ export default function BudgetPage() {
     try {
       await api.post(`/api/milestones/${id}/pay`);
       await loadData();
+      notify("付款状态已更新", "success");
     } catch (e) {
-      setErrorMsg((e as Error).message);
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      notify(msg, "error");
     }
   };
 
   const handleAddItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject || !itemForm.item_name.trim()) return;
-    await api.post(`/api/projects/${activeProject.id}/budget/items`, {
-      ...itemForm,
-      budget_amount: Number(itemForm.budget_amount),
-      contract_amount: Number(itemForm.contract_amount),
-      paid_amount: Number(itemForm.paid_amount),
-    });
-    setShowAdd(false);
-    setItemForm({
-      category: "主材",
-      item_name: "",
-      budget_amount: 0,
-      contract_amount: 0,
-      paid_amount: 0,
-      is_variation: false,
-      notes: "",
-    });
-    await loadData();
+    try {
+      await api.post(`/api/projects/${activeProject.id}/budget/items`, {
+        ...itemForm,
+        budget_amount: Number(itemForm.budget_amount),
+        contract_amount: Number(itemForm.contract_amount),
+        paid_amount: Number(itemForm.paid_amount),
+      });
+      setShowAdd(false);
+      setItemForm({
+        category: "主材",
+        item_name: "",
+        budget_amount: 0,
+        contract_amount: 0,
+        paid_amount: 0,
+        is_variation: false,
+        notes: "",
+      });
+      await loadData();
+      notify("预算记录已保存", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存失败", "error");
+    }
   };
 
   const handleQuoteAudit = async (e: React.FormEvent) => {
@@ -92,6 +100,9 @@ export default function BudgetPage() {
       setQuoteText("");
       setQuoteFile(null);
       await loadData();
+      notify("AI 报价审价已完成", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "报价审价失败", "error");
     } finally {
       setAuditing(false);
     }
@@ -102,8 +113,11 @@ export default function BudgetPage() {
     try {
       await api.post(`/api/budget/items/${budgetItemId}/move-to-materials`);
       await loadData();
+      notify("已迁入材料价格台账并去除重复预算项", "success");
     } catch (e) {
-      setErrorMsg((e as Error).message);
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      notify(msg, "error");
     }
   };
 
@@ -112,19 +126,26 @@ export default function BudgetPage() {
     try {
       await api.patch(`/api/budget/items/${budgetItemId}`, { contract_amount: 0, paid_amount: 0 });
       await loadData();
+      notify("已清零成交额，仅保留计划预算额度", "success");
     } catch (e) {
-      setErrorMsg((e as Error).message);
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      notify(msg, "error");
     }
   };
 
-  const handleDeleteBudgetItem = async (budgetItemId: number) => {
-    setErrorMsg("");
-    try {
-      await api.delete(`/api/budget/items/${budgetItemId}`);
-      await loadData();
-    } catch (e) {
-      setErrorMsg((e as Error).message);
-    }
+  const handleDeleteBudgetItem = (budgetItemId: number, itemName?: string) => {
+    requestConfirm({
+      title: "确认删除该预算记录？",
+      description: itemName ? `删除「${itemName}」后将从资金汇总中移除。` : "删除后将无法恢复。",
+      confirmLabel: "确认删除",
+      onConfirm: async () => {
+        setErrorMsg("");
+        await api.delete(`/api/budget/items/${budgetItemId}`);
+        await loadData();
+        notify("预算记录已删除", "success");
+      },
+    });
   };
 
   if (!data) return <div className="py-10 text-center text-cyan-300/70 font-mono text-sm">LOADING FINANCIAL TELEMETRY...</div>;
@@ -141,13 +162,21 @@ export default function BudgetPage() {
             半包工程款与节点验收强绑定：存在高风险未整改隐患时自动拦截付款，并支持 AI 识别报价/增项猫腻
           </p>
         </div>
-        <button
-          onClick={() => setShowAdd(!showAdd)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sci-btn-primary text-xs self-start"
-        >
-          <Plus className="w-4 h-4" /> 记一笔预算/增项
-        </button>
+        {isOwner && (
+          <button
+            onClick={() => setShowAdd(!showAdd)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sci-btn-primary text-xs self-start"
+          >
+            <Plus className="w-4 h-4" /> 记一笔预算/增项
+          </button>
+        )}
       </div>
+
+      {authEnabled && !isOwner && (
+        <div className="bg-amber-500/10 border border-amber-400/35 text-amber-200 rounded-xl px-4 py-3 text-xs">
+          当前为【家庭成员】只读视角，仅【主理人】口令可记账、确认付款节点与发起 AI 报价审核。
+        </div>
+      )}
 
       {/* Clear Boundary Guide */}
       <div className="sci-panel rounded-2xl p-3.5 text-xs text-slate-300 flex items-start gap-2 border-cyan-500/25">
@@ -181,32 +210,34 @@ export default function BudgetPage() {
                 </div>
                 <div className="text-amber-300/90 mt-0.5">{w.reason}</div>
               </div>
-              <div className="flex flex-wrap gap-1.5 shrink-0">
-                {w.matched_type === "material" ? (
+              {isOwner && (
+                <div className="flex flex-wrap gap-1.5 shrink-0">
+                  {w.matched_type === "material" ? (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBudgetItem(w.budget_item_id, w.budget_item_name)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 font-medium hover:bg-rose-500/30"
+                    >
+                      删除重复预算项
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleMoveToMaterials(w.budget_item_id)}
+                      className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
+                    >
+                      转入材料台账
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleDeleteBudgetItem(w.budget_item_id)}
-                    className="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 font-medium hover:bg-rose-500/30"
+                    onClick={() => handleKeepBudgetOnly(w.budget_item_id)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
                   >
-                    删除重复预算项
+                    仅留预算额度（清零成交）
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleMoveToMaterials(w.budget_item_id)}
-                    className="px-2.5 py-1 rounded-lg sci-btn-primary text-xs"
-                  >
-                    转入材料台账
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleKeepBudgetOnly(w.budget_item_id)}
-                  className="px-2.5 py-1 rounded-lg border border-slate-600 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
-                >
-                  仅留预算额度（清零成交）
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           ))}
         </section>
@@ -395,16 +426,20 @@ export default function BudgetPage() {
               ) : ms.status === "blocked_by_issues" ? (
                 <button
                   onClick={() => handlePayMilestone(ms.id)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-200 bg-rose-500/15 border border-rose-400/40 px-3 py-1.5 rounded-lg hover:bg-rose-500/25"
+                  disabled={!isOwner}
+                  title={!isOwner ? "仅主理人可操作付款" : undefined}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-rose-200 bg-rose-500/15 border border-rose-400/40 px-3 py-1.5 rounded-lg hover:bg-rose-500/25 disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Lock className="w-3.5 h-3.5" /> 隐患拦截中
                 </button>
               ) : (
                 <button
                   onClick={() => handlePayMilestone(ms.id)}
-                  className="text-xs px-3 py-1.5 rounded-lg sci-btn-primary"
+                  disabled={!isOwner}
+                  title={!isOwner ? "仅主理人可确认付款" : undefined}
+                  className="text-xs px-3 py-1.5 rounded-lg sci-btn-primary disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  {ms.status === "ready_to_pay" ? "验收达标 · 确认付款" : "标记已付款"}
+                  {ms.status === "ready_to_pay" ? "验收达标 · 确认付款" : isOwner ? "标记已付款" : "仅主理人付款"}
                 </button>
               )}
             </div>
@@ -441,10 +476,11 @@ export default function BudgetPage() {
           />
           <button
             type="submit"
-            disabled={auditing}
-            className="px-5 py-2 rounded-xl sci-btn-primary text-sm disabled:opacity-50"
+            disabled={auditing || !isOwner}
+            title={!isOwner ? "仅主理人可发起报价审价" : undefined}
+            className="px-5 py-2 rounded-xl sci-btn-primary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {auditing ? "AI 造价师审核中..." : "开始 AI 审价排雷"}
+            {auditing ? "AI 造价师审核中..." : isOwner ? "开始 AI 审价排雷" : "仅主理人可发起审价"}
           </button>
         </form>
 
@@ -500,7 +536,7 @@ export default function BudgetPage() {
                 <td className="py-2.5 pr-3 text-slate-200">¥{it.contract_amount.toLocaleString()}</td>
                 <td className="py-2.5 pr-3 text-cyan-300 font-medium">¥{it.paid_amount.toLocaleString()}</td>
                 <td className="py-2.5 pr-2 text-right space-x-2 whitespace-nowrap">
-                  {it.category !== "半包施工" && (it.contract_amount > 0 || it.paid_amount > 0) && (
+                  {isOwner && it.category !== "半包施工" && (it.contract_amount > 0 || it.paid_amount > 0) && (
                     <button
                       type="button"
                       onClick={() => handleMoveToMaterials(it.id)}
@@ -510,14 +546,16 @@ export default function BudgetPage() {
                       <ArrowRightLeft className="w-3 h-3" /> 转材料
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteBudgetItem(it.id)}
-                    className="text-slate-400 hover:text-rose-400"
-                    title="删除"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 inline" />
-                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBudgetItem(it.id, it.item_name)}
+                      className="text-slate-400 hover:text-rose-400"
+                      title="删除"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 inline" />
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

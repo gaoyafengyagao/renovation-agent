@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Camera, CheckCircle2, Copy, Share2, Upload } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, Copy, Eye, Share2, Upload, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { Inspection, RectificationIssue, Room, ShareLink, Task } from "@/lib/types";
 
 export default function InspectPage() {
-  const { activeProject } = useProject();
+  const { activeProject, isOwner, notify } = useProject();
   const [tab, setTab] = useState<"analyze" | "rectify">("analyze");
   const [rooms, setRooms] = useState<Room[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -22,9 +23,16 @@ export default function InspectPage() {
   const [latestResult, setLatestResult] = useState<{
     inspection: Inspection;
     provider_used: string;
+    fallback_reason?: string;
   } | null>(null);
   const [shareUrl, setShareUrl] = useState("");
+  const [shareRoomId, setShareRoomId] = useState<string>("");
+  const [shareTaskId, setShareTaskId] = useState<string>("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [draftRestored, setDraftRestored] = useState(false);
+
+  const draftKey = activeProject ? `reno_draft_inspect_${activeProject.id}` : "";
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -41,8 +49,10 @@ export default function InspectPage() {
     setIssues(recRes);
 
     const params = new URLSearchParams(window.location.search);
+    const qTab = params.get("tab");
     const qRoom = params.get("roomId");
     const qTask = params.get("taskId");
+    if (qTab === "rectify") setTab("rectify");
     if (qRoom && !roomId) setRoomId(qRoom);
     if (qTask && !taskId) {
       setTaskId(qTask);
@@ -55,6 +65,26 @@ export default function InspectPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    const saved = readDraft<{ roomId?: string; taskId?: string; userNote?: string }>(draftKey);
+    if (saved?.userNote) {
+      setUserNote(saved.userNote);
+      if (saved.roomId) setRoomId(saved.roomId);
+      if (saved.taskId) setTaskId(saved.taskId);
+      setDraftRestored(true);
+    }
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    if (userNote.trim()) {
+      writeDraft(draftKey, { roomId, taskId, userNote });
+    } else {
+      clearDraft(draftKey);
+    }
+  }, [draftKey, roomId, taskId, userNote]);
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,40 +100,75 @@ export default function InspectPage() {
         const compressed = await compressImageIfNeeded(f);
         form.append("files", compressed);
       }
-      const res = await api.upload<{ inspection: Inspection; provider_used: string }>(
+      const res = await api.upload<{ inspection: Inspection; provider_used: string; fallback_reason?: string }>(
         `/api/projects/${activeProject.id}/inspections/analyze`,
         form
       );
       setLatestResult(res);
       setUserNote("");
       setFiles([]);
+      setDraftRestored(false);
+      if (draftKey) clearDraft(draftKey);
       await loadData();
+      notify("已完成 AI 现场巡检分析", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "巡检分析失败", "error");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleVerifyClose = async (issueId: number, fileList: FileList | null) => {
-    const form = new FormData();
-    form.append("status", "closed");
-    if (fileList) {
+  const handleVerifyUpload = async (
+    issueId: number,
+    fileList: FileList | null,
+    targetStatus: "fixed_pending_verify" | "closed"
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    try {
+      const form = new FormData();
+      form.append("status", targetStatus);
       for (const f of Array.from(fileList)) {
         form.append("files", await compressImageIfNeeded(f));
       }
+      await api.upload(`/api/rectifications/${issueId}/verify`, form);
+      await loadData();
+      notify(targetStatus === "closed" ? "已上传复检照并销项" : "已上传整改图，等待复检", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "上传复检照片失败", "error");
     }
-    await api.upload(`/api/rectifications/${issueId}/verify`, form);
-    await loadData();
+  };
+
+  const handleCloseDirectly = async (issueId: number) => {
+    try {
+      await api.patch(`/api/rectifications/${issueId}`, { status: "closed" });
+      await loadData();
+      notify("已复检通过并销项", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "销项失败", "error");
+    }
   };
 
   const handleCreateShare = async () => {
     if (!activeProject) return;
-    const link = await api.post<ShareLink>(`/api/projects/${activeProject.id}/shares`, {
-      title: `${activeProject.name} · 整改问题清单`,
-      scope_type: "rectification_list",
-      valid_days: 7,
-    });
-    const full = `${window.location.origin}${withBasePath(`/share/${link.token}`)}`;
-    setShareUrl(full);
+    try {
+      const scopeParts: string[] = [];
+      if (shareRoomId && roomMap[Number(shareRoomId)]) scopeParts.push(roomMap[Number(shareRoomId)]);
+      const pickedTask = tasks.find((t) => String(t.id) === shareTaskId);
+      if (pickedTask) scopeParts.push(pickedTask.title);
+      const titlePrefix = scopeParts.length > 0 ? `${scopeParts.join("·")} · ` : `${activeProject.name} · `;
+      const link = await api.post<ShareLink>(`/api/projects/${activeProject.id}/shares`, {
+        title: `${titlePrefix}整改问题清单`,
+        scope_type: "rectification_list",
+        room_id: shareRoomId ? Number(shareRoomId) : null,
+        task_id: shareTaskId ? Number(shareTaskId) : null,
+        valid_days: 7,
+      });
+      const full = `${window.location.origin}${withBasePath(`/share/${link.token}`)}`;
+      setShareUrl(full);
+      notify("已生成工长只读整改单链接", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "生成分享链接失败", "error");
+    }
   };
 
   const copyText = (text: string, id: number) => {
@@ -200,7 +265,27 @@ export default function InspectPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">现场情况补充描述（可选）</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-300">现场情况补充描述（可选，弱网自动暂存草稿）</label>
+                {userNote.trim() && (
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-cyan-300/80">
+                      {draftRestored ? "已从本地草稿恢复" : "已本地暂存草稿"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserNote("");
+                        setDraftRestored(false);
+                        if (draftKey) clearDraft(draftKey);
+                      }}
+                      className="text-slate-400 hover:text-rose-300"
+                    >
+                      清空草稿
+                    </button>
+                  </div>
+                )}
+              </div>
               <textarea
                 rows={2}
                 value={userNote}
@@ -221,12 +306,17 @@ export default function InspectPage() {
 
           {latestResult && (
             <div className="sci-panel rounded-2xl border-cyan-400/55 p-4 md:p-5 space-y-3 shadow-[0_0_25px_rgba(34,211,238,0.18)]">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-bold text-cyan-200">最新 AI 诊断报告</span>
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 font-mono">
                   ENGINE: {latestResult.provider_used}
                 </span>
               </div>
+              {latestResult.fallback_reason && (
+                <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/35 rounded-lg px-3 py-2">
+                  真实大模型降级提示：{latestResult.fallback_reason}
+                </div>
+              )}
               <p className="text-sm text-slate-200">{latestResult.inspection.ai_summary}</p>
               <div className="space-y-2">
                 {latestResult.inspection.ai_findings.map((f, idx) => (
@@ -284,16 +374,47 @@ export default function InspectPage() {
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="sci-panel rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-sm text-slate-300">
-              可生成免登录只读 H5 链接直接微信发给工长，工长无需安装任何软件即可查看待整改问题照片。
+          <div className="sci-panel rounded-2xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-sm text-slate-300">
+                可生成免登录只读 H5 链接直接微信发给工长（支持按房间或工序限定范围，工长端亦可二次筛选）。
+              </div>
+              <button
+                onClick={handleCreateShare}
+                disabled={!isOwner}
+                title={!isOwner ? "仅主理人可生成外部分享链接" : undefined}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sci-btn-primary text-xs shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Share2 className="w-4 h-4" />
+                {isOwner ? "生成工长只读整改单" : "仅主理人可生成分享"}
+              </button>
             </div>
-            <button
-              onClick={handleCreateShare}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl sci-btn-primary text-xs shrink-0"
-            >
-              <Share2 className="w-4 h-4" /> 生成工长只读整改单
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <select
+                value={shareRoomId}
+                onChange={(e) => setShareRoomId(e.target.value)}
+                className="border rounded-lg px-2.5 py-1.5"
+              >
+                <option value="">分享范围：全部房间（工长可自选筛选）</option>
+                {rooms.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    仅限房间：{r.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={shareTaskId}
+                onChange={(e) => setShareTaskId(e.target.value)}
+                className="border rounded-lg px-2.5 py-1.5"
+              >
+                <option value="">分享范围：全部工序（工长可自选筛选）</option>
+                {tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    仅限工序：[{t.stage}] {t.title}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {shareUrl && (
@@ -321,47 +442,189 @@ export default function InspectPage() {
               </div>
             ) : (
               openIssues.map((issue) => (
-                <div key={issue.id} className="sci-panel rounded-2xl p-4 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-xs font-semibold mr-1.5 text-slate-200">
-                        {issue.severity === "high" ? "🔴 高风险" : "🟡 一般瑕疵"}
-                      </span>
-                      <span className="font-semibold text-slate-100 text-sm">{issue.title}</span>
+                <div key={issue.id} className="sci-panel rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-200">
+                          {issue.severity === "high" ? "🔴 高风险" : "🟡 一般瑕疵"}
+                        </span>
+                        <span
+                          className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                            issue.status === "fixed_pending_verify"
+                              ? "bg-amber-500/15 text-amber-300 border-amber-400/30"
+                              : "bg-rose-500/15 text-rose-300 border-rose-400/30"
+                          }`}
+                        >
+                          {issue.status === "fixed_pending_verify" ? "已整改待复检" : "待整改"}
+                        </span>
+                        {issue.room_id && roomMap[issue.room_id] && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/25">
+                            {roomMap[issue.room_id]}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-semibold text-slate-100 text-sm">{issue.title}</div>
                     </div>
-                    <label className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/35 hover:bg-emerald-500/30 text-emerald-200 text-xs font-medium cursor-pointer shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      拍照复检销项
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        className="hidden"
-                        onChange={(e) => handleVerifyClose(issue.id, e.target.files)}
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/35 hover:bg-amber-500/25 text-amber-200 text-xs font-medium cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        先传整改图
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => handleVerifyUpload(issue.id, e.target.files, "fixed_pending_verify")}
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/35 hover:bg-emerald-500/30 text-emerald-200 text-xs font-medium cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        拍照复检销项
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => handleVerifyUpload(issue.id, e.target.files, "closed")}
+                        />
+                      </label>
+                      {issue.status === "fixed_pending_verify" && (
+                        <button
+                          type="button"
+                          onClick={() => handleCloseDirectly(issue.id)}
+                          className="px-2.5 py-1.5 rounded-lg sci-btn-primary text-xs"
+                        >
+                          确认复检通过
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-400">{issue.description}</p>
+                  {issue.description && <p className="text-xs text-slate-400">{issue.description}</p>}
                   {issue.suggestion && <p className="text-xs text-cyan-300">整改要求：{issue.suggestion}</p>}
+
+                  {(issue.before_images?.length > 0 || issue.verify_images?.length > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      {issue.before_images?.length > 0 && (
+                        <div className="sci-subcard rounded-xl p-2.5 space-y-1.5">
+                          <div className="text-[11px] font-medium text-rose-300">整改前现场图 ({issue.before_images.length})</div>
+                          <div className="flex gap-2 overflow-x-auto">
+                            {issue.before_images.map((url, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => setPreviewUrl(url)}
+                                className="relative group shrink-0 rounded-lg overflow-hidden border border-rose-400/30"
+                              >
+                                <img src={withBasePath(url)} alt="整改前" className="w-20 h-16 object-cover" />
+                                <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+                                  <Eye className="w-3.5 h-3.5" />
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {issue.verify_images?.length > 0 && (
+                        <div className="sci-subcard rounded-xl p-2.5 space-y-1.5">
+                          <div className="text-[11px] font-medium text-emerald-300">整改/复检图 ({issue.verify_images.length})</div>
+                          <div className="flex gap-2 overflow-x-auto">
+                            {issue.verify_images.map((url, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => setPreviewUrl(url)}
+                                className="relative group shrink-0 rounded-lg overflow-hidden border border-emerald-400/30"
+                              >
+                                <img src={withBasePath(url)} alt="复检图" className="w-20 h-16 object-cover" />
+                                <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+                                  <Eye className="w-3.5 h-3.5" />
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             )}
           </div>
 
           {closedIssues.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h2 className="text-sm font-bold text-slate-400 flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                 已复检销项（{closedIssues.length}）
               </h2>
               {closedIssues.map((issue) => (
-                <div key={issue.id} className="sci-subcard rounded-xl p-3 text-xs text-slate-400 flex justify-between">
-                  <span>✅ {issue.title}</span>
-                  <span className="tabular-nums">{issue.closed_at ? new Date(issue.closed_at).toLocaleDateString() : ""}</span>
+                <div key={issue.id} className="sci-subcard rounded-xl p-3 space-y-2 text-xs text-slate-300">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium text-slate-200">✅ {issue.title}</span>
+                    <span className="text-slate-400 tabular-nums shrink-0">
+                      {issue.closed_at ? new Date(issue.closed_at).toLocaleDateString() : ""}
+                    </span>
+                  </div>
+                  {(issue.before_images?.length > 0 || issue.verify_images?.length > 0) && (
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      {issue.before_images?.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-rose-300">整改前:</span>
+                          {issue.before_images.map((url, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => setPreviewUrl(url)}
+                              className="rounded-lg overflow-hidden border border-rose-400/30"
+                            >
+                              <img src={withBasePath(url)} alt="整改前" className="w-14 h-12 object-cover" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {issue.verify_images?.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-emerald-300">复检后:</span>
+                          {issue.verify_images.map((url, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => setPreviewUrl(url)}
+                              className="rounded-lg overflow-hidden border border-emerald-400/30"
+                            >
+                              <img src={withBasePath(url)} alt="复检后" className="w-14 h-12 object-cover" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {previewUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewUrl(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-slate-800/80 text-cyan-200 hover:bg-slate-700"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <img
+            src={withBasePath(previewUrl)}
+            alt="巡检整改大图"
+            className="max-w-full max-h-[90vh] object-contain rounded-xl border border-cyan-500/30 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>

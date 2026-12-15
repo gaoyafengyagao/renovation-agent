@@ -598,3 +598,179 @@ def test_three_table_boundaries_and_dedup(tmp_path: Path, monkeypatch):
         assert len(remaining) == 1
         sole_del = client.delete(f"/api/projects/{remaining[0]['id']}")
         assert sole_del.status_code == 400
+
+
+def test_p1_workflow_closure(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_p1.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with TestClient(app) as client:
+        pid = client.get("/api/projects").json()[0]["id"]
+        tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+        rooms = client.get(f"/api/projects/{pid}/rooms").json()
+        kitchen = next(r for r in rooms if r["name"] == "厨房")
+        demolition = next(t for t in tasks if t["code"] == "demolition")
+
+        # 1. Task acceptance blocks on open high-risk rectification issue and unblocks once closed
+        high_iss = client.post(
+            f"/api/projects/{pid}/rectifications",
+            json={"task_id": demolition["id"], "room_id": kitchen["id"], "title": "砌墙未植筋", "severity": "high"},
+        ).json()
+        blocked = client.patch(f"/api/tasks/{demolition['id']}", json={"status": "accepted"})
+        assert blocked.status_code == 409
+
+        close_res = client.post(
+            f"/api/rectifications/{high_iss['id']}/verify",
+            data={"status": "closed"},
+            files={"files": ("rebar.jpg", io.BytesIO(b"jpeg-bytes"), "image/jpeg")},
+        )
+        assert close_res.status_code == 200
+        unblocked = client.patch(f"/api/tasks/{demolition['id']}", json={"status": "accepted"})
+        assert unblocked.status_code == 200
+        assert unblocked.json()["status"] == "accepted"
+
+        # 2. Quick-note photo upload + persist to rectification / idea
+        up = client.post(
+            f"/api/projects/{pid}/quick-note/upload",
+            files={"files": ("snap.jpg", io.BytesIO(b"snap-bytes"), "image/jpeg")},
+        )
+        assert up.status_code == 200
+        urls = up.json()["image_urls"]
+        assert len(urls) == 1
+
+        qn_issue = client.post(
+            f"/api/projects/{pid}/quick-note?commit=true&target=rectification",
+            json={"text": "随手拍阳台地面开裂", "image_urls": urls},
+        )
+        assert qn_issue.status_code == 200
+        assert qn_issue.json()["committed"]["type"] == "rectification_issue"
+        issues = client.get(f"/api/projects/{pid}/rectifications").json()
+        matched_issue = next(i for i in issues if i["id"] == qn_issue.json()["committed"]["id"])
+        assert matched_issue["before_images"] == urls
+
+        qn_idea = client.post(
+            f"/api/projects/{pid}/quick-note?commit=true&target=idea",
+            json={"text": "玄关底部悬空留灯带参考", "image_urls": urls},
+        )
+        assert qn_idea.status_code == 200
+        assert qn_idea.json()["committed"]["type"] == "idea"
+
+        # 3. Appliance create with price/model -> edit dimensions -> delete
+        app_res = client.post(
+            f"/api/projects/{pid}/appliances",
+            json={
+                "room_id": kitchen["id"],
+                "category": "大家电",
+                "name": "超窄双门冰箱",
+                "brand_model": "海尔 BCD-480",
+                "price_budget": 5500,
+                "price_actual": 5199,
+                "dimensions": {"width_mm": 980, "depth_mm": 650, "height_mm": 1850, "clearance_side_mm": 10},
+            },
+        ).json()
+        assert app_res["price_actual"] == 5199
+        assert app_res["dimension_check_result"]["status"] == "fail"
+
+        patched_app = client.patch(
+            f"/api/appliances/{app_res['id']}",
+            json={"dimensions": {"width_mm": 750, "depth_mm": 620, "height_mm": 1850, "clearance_side_mm": 10}},
+        ).json()
+        assert patched_app["dimension_check_result"]["status"] in ("pass", "warning")
+        assert client.delete(f"/api/appliances/{app_res['id']}").status_code == 200
+
+
+def test_p2_ai_test_and_scoped_shares(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_p2.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with TestClient(app) as client:
+        pid = client.get("/api/projects").json()[0]["id"]
+        rooms = client.get(f"/api/projects/{pid}/rooms").json()
+        tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+        kitchen = next(r for r in rooms if r["name"] == "厨房")
+        living = next(r for r in rooms if r["name"] != "厨房")
+        t1 = tasks[0]
+        t2 = tasks[1]
+
+        # 1. AI connectivity probe
+        demo_test = client.post(f"/api/projects/{pid}/ai-test", json={"provider": "demo"})
+        assert demo_test.status_code == 200
+        assert demo_test.json()["ok"] is True
+        assert demo_test.json()["provider"] == "demo"
+
+        missing_key = client.post(
+            f"/api/projects/{pid}/ai-test",
+            json={"provider": "gemini", "gemini_api_key": "", "gemini_model": "gemini-4-neon"},
+        )
+        assert missing_key.status_code == 200
+        assert missing_key.json()["ok"] is False
+        assert "Key" in missing_key.json()["error"]
+
+        # 2. Scoped share links (room_id / task_id) + query filtering
+        client.post(
+            f"/api/projects/{pid}/rectifications",
+            json={"room_id": kitchen["id"], "task_id": t1["id"], "title": "厨房烟道止逆阀漏风", "severity": "high"},
+        )
+        client.post(
+            f"/api/projects/{pid}/rectifications",
+            json={"room_id": living["id"], "task_id": t2["id"], "title": "客厅踢脚线缝隙", "severity": "medium"},
+        )
+
+        kitchen_share = client.post(
+            f"/api/projects/{pid}/shares",
+            json={"title": "厨房整改单", "room_id": kitchen["id"], "valid_days": 3},
+        ).json()
+        assert kitchen_share["room_id"] == kitchen["id"]
+
+        pub_kitchen = client.get(f"/api/share/{kitchen_share['token']}").json()
+        assert len(pub_kitchen["issues"]) == 1
+        assert pub_kitchen["issues"][0]["title"] == "厨房烟道止逆阀漏风"
+        assert str(t1["id"]) in pub_kitchen["tasks"]
+
+        all_share = client.post(
+            f"/api/projects/{pid}/shares",
+            json={"title": "全屋整改单", "valid_days": 3},
+        ).json()
+        filtered_by_task = client.get(f"/api/share/{all_share['token']}?task_id={t2['id']}").json()
+        assert len(filtered_by_task["issues"]) == 1
+        assert filtered_by_task["issues"][0]["title"] == "客厅踢脚线缝隙"

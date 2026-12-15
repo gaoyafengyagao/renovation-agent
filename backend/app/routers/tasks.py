@@ -3,7 +3,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Task, TaskDependency
+from ..models import RectificationIssue, Task, TaskDependency
 from ..schemas import TaskCreate, TaskDependencyOut, TaskOut, TaskUpdate
 from ..services.dag_engine import evaluate_alerts_and_milestones, recalculate_schedule
 
@@ -55,6 +55,24 @@ def update_task(
         raise HTTPException(status_code=404, detail="Task not found")
 
     updates = payload.model_dump(exclude_unset=True)
+    if updates.get("status") == "accepted":
+        open_high = (
+            db.query(RectificationIssue)
+            .filter(
+                RectificationIssue.project_id == task.project_id,
+                RectificationIssue.task_id == task.id,
+                RectificationIssue.status != "closed",
+                RectificationIssue.severity == "high",
+            )
+            .all()
+        )
+        if open_high:
+            titles = "、".join(i.title for i in open_high[:3])
+            raise HTTPException(
+                status_code=409,
+                detail=f"该工序仍有 {len(open_high)} 项未闭环高风险整改工单（{titles}），请先在「巡检与整改闭环」拍照复检销项后再验收通过。",
+            )
+
     for k, v in updates.items():
         setattr(task, k, v)
 

@@ -21,7 +21,7 @@ function isImageUrl(url: string) {
 }
 
 export default function DocumentsPage() {
-  const { activeProject } = useProject();
+  const { activeProject, isOwner, notify, requestConfirm } = useProject();
   const [docs, setDocs] = useState<DesignDocument[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeType, setActiveType] = useState("全部");
@@ -117,14 +117,25 @@ export default function DocumentsPage() {
         style_note: "",
       });
       await loadData();
+      notify("图纸/资料已保存", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "上传保存失败", "error");
     } finally {
       setUploading(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
-    await api.delete(`/api/documents/${id}`);
-    await loadData();
+  const handleDelete = (doc: DesignDocument) => {
+    requestConfirm({
+      title: "确认删除图纸/资料？",
+      description: `删除「${doc.title}」后将无法恢复。`,
+      confirmLabel: "确认删除",
+      onConfirm: async () => {
+        await api.delete(`/api/documents/${doc.id}`);
+        await loadData();
+        notify("资料已删除", "success");
+      },
+    });
   };
 
   const roomMap = Object.fromEntries(rooms.map((r) => [r.id, r.name]));
@@ -375,14 +386,16 @@ export default function DocumentsPage() {
                         )}
                         <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">{doc.version}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(doc.id)}
-                        className="text-slate-500 hover:text-rose-400"
-                        title="删除"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(doc)}
+                          className="text-slate-500 hover:text-rose-400"
+                          title="删除"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
 
                     <h3 className="font-bold text-slate-100 text-sm">{doc.title}</h3>

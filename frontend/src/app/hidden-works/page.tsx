@@ -4,10 +4,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Camera, Search, Sparkles } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { HiddenWorkArchive, Room } from "@/lib/types";
 
 export default function HiddenWorksPage() {
-  const { activeProject } = useProject();
+  const { activeProject, notify } = useProject();
   const [archives, setArchives] = useState<HiddenWorkArchive[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [question, setQuestion] = useState("");
@@ -21,6 +22,9 @@ export default function HiddenWorksPage() {
   const [tags, setTags] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+
+  const draftKey = activeProject ? `reno_draft_hidden_work_${activeProject.id}` : "";
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -36,6 +40,36 @@ export default function HiddenWorksPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    const saved = readDraft<{
+      roomId?: string;
+      stage?: string;
+      wallOrientation?: string;
+      title?: string;
+      notes?: string;
+      tags?: string;
+    }>(draftKey);
+    if (saved && (saved.title || saved.notes || saved.tags)) {
+      if (saved.roomId) setRoomId(saved.roomId);
+      if (saved.stage) setStage(saved.stage);
+      if (saved.wallOrientation) setWallOrientation(saved.wallOrientation);
+      if (saved.title) setTitle(saved.title);
+      if (saved.notes) setNotes(saved.notes);
+      if (saved.tags) setTags(saved.tags);
+      setDraftRestored(true);
+    }
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    if (title.trim() || notes.trim() || tags.trim()) {
+      writeDraft(draftKey, { roomId, stage, wallOrientation, title, notes, tags });
+    } else {
+      clearDraft(draftKey);
+    }
+  }, [draftKey, roomId, stage, wallOrientation, title, notes, tags]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +89,12 @@ export default function HiddenWorksPage() {
       setNotes("");
       setTags("");
       setFile(null);
+      setDraftRestored(false);
+      if (draftKey) clearDraft(draftKey);
       await loadData();
+      notify("隐蔽工程档案已保存", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "上传隐蔽档案失败", "error");
     } finally {
       setUploading(false);
     }
@@ -64,11 +103,15 @@ export default function HiddenWorksPage() {
   const handleQuery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProject || !question.trim()) return;
-    const res = await api.post<{ answer: string; matched_archive_ids: number[] }>(
-      `/api/projects/${activeProject.id}/hidden-works/query`,
-      { question: question.trim() }
-    );
-    setAnswer(res);
+    try {
+      const res = await api.post<{ answer: string; matched_archive_ids: number[] }>(
+        `/api/projects/${activeProject.id}/hidden-works/query`,
+        { question: question.trim() }
+      );
+      setAnswer(res);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "检索提问失败", "error");
+    }
   };
 
   const roomMap = Object.fromEntries(rooms.map((r) => [r.id, r.name]));
@@ -114,7 +157,29 @@ export default function HiddenWorksPage() {
 
       {/* Upload Form */}
       <form onSubmit={handleUpload} className="sci-panel rounded-2xl p-4 space-y-3 text-sm">
-        <h2 className="font-bold text-slate-100">新增隐蔽工程留底照片</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-100">新增隐蔽工程留底照片</h2>
+          {(title.trim() || notes.trim() || tags.trim()) && (
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="text-cyan-300/80">
+                {draftRestored ? "已从本地草稿恢复" : "弱网草稿已暂存"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle("");
+                  setNotes("");
+                  setTags("");
+                  setDraftRestored(false);
+                  if (draftKey) clearDraft(draftKey);
+                }}
+                className="text-slate-400 hover:text-rose-300"
+              >
+                清空草稿
+              </button>
+            </div>
+          )}
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <select value={roomId} onChange={(e) => setRoomId(e.target.value)} className="border rounded-lg px-3 py-2">
             <option value="">选择房间</option>

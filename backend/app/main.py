@@ -103,11 +103,12 @@ def serve_uploaded_file(
                 link = db.query(ShareLink).filter(ShareLink.token == share_token).first()
                 now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
                 if link and link.expires_at >= now_utc:
-                    issues = (
-                        db.query(RectificationIssue)
-                        .filter(RectificationIssue.project_id == link.project_id)
-                        .all()
-                    )
+                    q = db.query(RectificationIssue).filter(RectificationIssue.project_id == link.project_id)
+                    if link.room_id is not None:
+                        q = q.filter(RectificationIssue.room_id == link.room_id)
+                    if link.task_id is not None:
+                        q = q.filter(RectificationIssue.task_id == link.task_id)
+                    issues = q.all()
                     for issue in issues:
                         urls = list(issue.before_images or []) + list(issue.verify_images or [])
                         if raw_url in urls:

@@ -3,6 +3,7 @@ import json
 import logging
 import mimetypes
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 import httpx
@@ -163,6 +164,176 @@ def sync_provider_models(project_ai_config: dict | None, overrides: dict | None 
             }
 
     return {"provider": provider, "source": "preset", "models": [], "error": ""}
+
+
+def test_ai_connectivity(
+    project_ai_config: dict | None,
+    overrides: dict | None = None,
+    db: Session | None = None,
+    project_id: int | None = None,
+) -> dict:
+    """Run a lightweight connectivity & credential probe against the configured AI provider."""
+    merged = dict(project_ai_config or {})
+    for k, v in (overrides or {}).items():
+        if v is not None and str(v).strip():
+            merged[k] = str(v).strip()
+    cfg = _resolve_ai_config(merged)
+    provider = cfg["provider"]
+    started = time.perf_counter()
+
+    if provider == "demo":
+        return {
+            "ok": True,
+            "provider": "demo",
+            "model": "demo_rules",
+            "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+            "reply": "离线智能规则引擎就绪（无需外部密钥）",
+            "error": "",
+        }
+
+    if provider == "gemini":
+        key = cfg.get("gemini_api_key", "")
+        model = cfg.get("gemini_model", "gemini-4-neon")
+        if not key:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": 0,
+                "reply": "",
+                "error": "未配置 Gemini API Key",
+            }
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = httpx.post(
+                url,
+                headers={"x-goog-api-key": key},
+                json={
+                    "contents": [{"parts": [{"text": "Reply strictly with: OK"}]}],
+                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 32},
+                },
+                timeout=20.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            um = data.get("usageMetadata") or {}
+            p_tok = int(um.get("promptTokenCount") or 0)
+            c_tok = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
+            t_tok = int(um.get("totalTokenCount") or (p_tok + c_tok))
+            _record_usage(db, project_id, "connectivity_test", "gemini", model, p_tok, c_tok, t_tok)
+            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])
+            reply_text = str(parts[0].get("text", "OK")).strip()[:80]
+            return {
+                "ok": True,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": reply_text,
+                "error": "",
+            }
+        except httpx.HTTPStatusError as exc:
+            msg = f"HTTP {exc.response.status_code}"
+            try:
+                err_body = exc.response.json()
+                detail = ((err_body.get("error") or {}).get("message")) or ""
+                if detail:
+                    msg = f"{msg}: {detail[:160]}"
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": "",
+                "error": msg,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": "",
+                "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+            }
+
+    if provider == "openai_compatible":
+        key = cfg.get("openai_api_key", "")
+        model = cfg.get("openai_model", "gpt-4o-mini")
+        base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+        if not key:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": 0,
+                "reply": "",
+                "error": "未配置 OpenAI 兼容接口 API Key",
+            }
+        try:
+            resp = httpx.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "Reply strictly with: OK"}],
+                    "temperature": 0.0,
+                    "max_tokens": 32,
+                },
+                timeout=20.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            usage = data.get("usage") or {}
+            p_tok = int(usage.get("prompt_tokens") or 0)
+            c_tok = int(usage.get("completion_tokens") or 0)
+            t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+            _record_usage(db, project_id, "connectivity_test", "openai_compatible", model, p_tok, c_tok, t_tok)
+            reply_text = str((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "OK").strip()[:80]
+            return {
+                "ok": True,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": reply_text,
+                "error": "",
+            }
+        except httpx.HTTPStatusError as exc:
+            msg = f"HTTP {exc.response.status_code}"
+            try:
+                err_body = exc.response.json()
+                detail = ((err_body.get("error") or {}).get("message")) or err_body.get("message") or ""
+                if detail:
+                    msg = f"{msg}: {str(detail)[:160]}"
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": "",
+                "error": msg,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": max(1, int((time.perf_counter() - started) * 1000)),
+                "reply": "",
+                "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+            }
+
+    return {
+        "ok": False,
+        "provider": provider,
+        "model": "",
+        "latency_ms": 0,
+        "reply": "",
+        "error": f"不支持的 AI 引擎类型：{provider}",
+    }
 
 
 def get_ai_usage_summary(db: Session, project_id: int, project_ai_config: dict | None = None) -> dict:

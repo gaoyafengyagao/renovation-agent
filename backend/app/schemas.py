@@ -365,12 +365,16 @@ class NotificationOut(ORMModel):
 class ShareLinkCreate(BaseModel):
     title: str = "待整改问题清单"
     scope_type: str = "rectification_list"
+    room_id: int | None = None
+    task_id: int | None = None
     valid_days: int = 7
 
 
 class ShareLinkOut(ORMModel):
     id: int
     project_id: int
+    room_id: int | None = None
+    task_id: int | None = None
     token: str
     title: str
     scope_type: str
@@ -493,8 +497,10 @@ class RenovationIdeaOut(ORMModel):
 class AiModelSyncRequest(BaseModel):
     provider: str | None = None
     gemini_api_key: str | None = None
+    gemini_model: str | None = None
     openai_base_url: str | None = None
     openai_api_key: str | None = None
+    openai_model: str | None = None
 
 
 class AiUsageLogOut(ORMModel):

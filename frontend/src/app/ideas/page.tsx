@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Edit3, Eye, Lightbulb, Plus, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { RenovationIdea, Room, Task } from "@/lib/types";
 
 const CATEGORIES = ["全部", "收纳巧思", "水电/智能", "颜值细节", "省钱避坑", "施工工艺", "家具家电"];
@@ -11,7 +12,7 @@ const STATUS_LIST = ["决定采用", "待评估", "已交底落地", "暂不采�
 const SOURCES = ["邻居沟通", "设计师交流", "工长建议", "小红书/住小帮", "逛建材市场", "自己想到"];
 
 export default function IdeasPage() {
-  const { activeProject } = useProject();
+  const { activeProject, notify, requestConfirm } = useProject();
   const [ideas, setIdeas] = useState<RenovationIdea[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -36,6 +37,7 @@ export default function IdeasPage() {
     content: "",
   });
   const [files, setFiles] = useState<File[]>([]);
+  const ideaDraftKey = activeProject ? `reno_draft_idea_${activeProject.id}` : "";
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -53,6 +55,21 @@ export default function IdeasPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const taskIdParam = sp.get("taskId");
+    const roomIdParam = sp.get("roomId");
+    if (taskIdParam || roomIdParam) {
+      setForm((prev) => ({
+        ...prev,
+        linked_task_id: taskIdParam || prev.linked_task_id,
+        room_id: roomIdParam || prev.room_id,
+      }));
+      setShowForm(true);
+    }
+  }, []);
 
   const resetForm = () => {
     setEditingId(null);
@@ -72,8 +89,32 @@ export default function IdeasPage() {
 
   const handleOpenAdd = () => {
     resetForm();
+    if (ideaDraftKey) {
+      const saved = readDraft<typeof form>(ideaDraftKey);
+      if (saved && (saved.title?.trim() || saved.content?.trim() || saved.tags?.trim())) {
+        setForm({
+          title: saved.title || "",
+          category: saved.category || "收纳巧思",
+          source: saved.source || "邻居沟通",
+          room_id: saved.room_id || "",
+          linked_task_id: saved.linked_task_id || "",
+          status: saved.status || "决定采用",
+          tags: saved.tags || "",
+          content: saved.content || "",
+        });
+      }
+    }
     setShowForm(true);
   };
+
+  useEffect(() => {
+    if (!ideaDraftKey || editingId !== null || !showForm) return;
+    if (form.title.trim() || form.content.trim() || form.tags.trim()) {
+      writeDraft(ideaDraftKey, form);
+    } else {
+      clearDraft(ideaDraftKey);
+    }
+  }, [ideaDraftKey, editingId, showForm, form]);
 
   const handleOpenEdit = (idea: RenovationIdea) => {
     setEditingId(idea.id);
@@ -135,18 +176,26 @@ export default function IdeasPage() {
           fd.append("files", await compressImageIfNeeded(f, 1800));
         }
         await api.upload(`/api/projects/${activeProject.id}/ideas`, fd);
+        if (ideaDraftKey) clearDraft(ideaDraftKey);
       }
       setShowForm(false);
       resetForm();
       await loadData();
+      notify(editingId !== null ? "巧思已更新" : "新巧思已收藏", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存巧思失败", "error");
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleStatusChange = async (id: number, status: string) => {
-    await api.patch(`/api/ideas/${id}`, { status });
-    await loadData();
+    try {
+      await api.patch(`/api/ideas/${id}`, { status });
+      await loadData();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新状态失败", "error");
+    }
   };
 
   const handleApplyToTask = async (idea: RenovationIdea) => {
@@ -157,13 +206,23 @@ export default function IdeasPage() {
       setTimeout(() => setActionMsg(""), 3500);
       await loadData();
     } catch (err) {
-      setActionMsg((err as Error).message);
+      const msg = (err as Error).message;
+      setActionMsg(msg);
+      notify(msg, "error");
     }
   };
 
-  const handleDelete = async (id: number) => {
-    await api.delete(`/api/ideas/${id}`);
-    await loadData();
+  const handleDelete = (idea: RenovationIdea) => {
+    requestConfirm({
+      title: "确认删除该条巧思？",
+      description: `删除「${idea.title}」后将无法恢复。`,
+      confirmLabel: "确认删除",
+      onConfirm: async () => {
+        await api.delete(`/api/ideas/${idea.id}`);
+        await loadData();
+        notify("巧思已删除", "success");
+      },
+    });
   };
 
   const roomMap = Object.fromEntries(rooms.map((r) => [r.id, r.name]));
@@ -501,7 +560,7 @@ export default function IdeasPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(idea.id)}
+                        onClick={() => handleDelete(idea)}
                         className="text-slate-500 hover:text-rose-400"
                         title="删除"
                       >

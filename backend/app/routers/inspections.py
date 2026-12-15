@@ -127,7 +127,24 @@ async def analyze_site_inspection(
         "inspection": InspectionOut.model_validate(inspection),
         "created_issues": [RectificationOut.model_validate(ci) for ci in created_issues],
         "provider_used": ai_result.get("provider_used", "demo_fallback"),
+        "fallback_reason": ai_result.get("fallback_reason", ""),
     }
+
+
+@router.post("/projects/{project_id}/quick-note/upload", response_model=dict)
+async def upload_quick_note_photos(
+    project_id: int,
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    saved_urls: list[str] = []
+    for f in files:
+        if f and f.filename:
+            saved_urls.append(await save_upload_file(f, "quick_notes"))
+    return {"image_urls": saved_urls}
 
 
 @router.post("/projects/{project_id}/quick-note", response_model=dict)
@@ -148,60 +165,73 @@ def quick_note_parse_or_commit(
         {"id": t.id, "stage": t.stage, "title": t.title}
         for t in db.query(Task).filter(Task.project_id == project_id).order_by(Task.order_index.asc()).all()
     ]
-    parsed = parse_quick_note(project.ai_config, payload.text, rooms, tasks, db=db, project_id=project_id)
+    note_text = payload.text.strip() or ("现场随手拍记录" if payload.image_urls else "")
+    parsed = parse_quick_note(project.ai_config, note_text, rooms, tasks, db=db, project_id=project_id)
 
     committed_record = None
     if commit:
         action = parsed.get("action_type", "task_note")
-        if action == "expense":
+        photo_note = f"（附随手拍 {len(payload.image_urls)} 张）" if payload.image_urls else ""
+        resolved_target = target
+        if resolved_target == "auto":
+            if action == "expense":
+                resolved_target = "budget"
+            elif action == "idea":
+                resolved_target = "idea"
+            else:
+                resolved_target = "rectification"
+
+        if resolved_target == "material":
             amount = float(parsed.get("amount") or 0)
             cat = parsed.get("category") or "主材"
-            title = parsed.get("title") or payload.text[:24]
-            if target == "material":
-                norm_cat = normalize_category(cat)
-                mat = MaterialPriceItem(
-                    project_id=project_id,
-                    room_id=parsed.get("room_id"),
-                    category=norm_cat,
-                    compare_group=title,
-                    name=title,
-                    unit="项",
-                    quantity=1.0,
-                    unit_price=amount,
-                    extra_fee=0.0,
-                    total_price=amount,
-                    paid_amount=amount,
-                    status="已结清" if amount > 0 else "已定未付",
-                    included_in_budget=True,
-                    notes=parsed.get("description") or payload.text,
-                )
-                db.add(mat)
-                db.commit()
-                db.refresh(mat)
-                committed_record = {"type": "material_item", "id": mat.id}
-            else:
-                b = BudgetItem(
-                    project_id=project_id,
-                    category=cat,
-                    item_name=title,
-                    budget_amount=amount,
-                    contract_amount=amount,
-                    paid_amount=amount,
-                    notes=parsed.get("description") or payload.text,
-                )
-                db.add(b)
-                db.commit()
-                db.refresh(b)
-                committed_record = {"type": "budget_item", "id": b.id}
-        elif action == "idea" or target == "idea":
+            title = parsed.get("title") or note_text[:24]
+            norm_cat = normalize_category(cat)
+            mat = MaterialPriceItem(
+                project_id=project_id,
+                room_id=parsed.get("room_id"),
+                category=norm_cat,
+                compare_group=title,
+                name=title,
+                unit="项",
+                quantity=1.0,
+                unit_price=amount,
+                extra_fee=0.0,
+                total_price=amount,
+                paid_amount=amount,
+                status="已结清" if amount > 0 else "已定未付",
+                included_in_budget=True,
+                notes=f"{parsed.get('description') or note_text}{photo_note}",
+            )
+            db.add(mat)
+            db.commit()
+            db.refresh(mat)
+            committed_record = {"type": "material_item", "id": mat.id}
+        elif resolved_target == "budget":
+            amount = float(parsed.get("amount") or 0)
+            cat = parsed.get("category") or "主材"
+            title = parsed.get("title") or note_text[:24]
+            b = BudgetItem(
+                project_id=project_id,
+                category=cat,
+                item_name=title,
+                budget_amount=amount,
+                contract_amount=amount,
+                paid_amount=amount,
+                notes=f"{parsed.get('description') or note_text}{photo_note}",
+            )
+            db.add(b)
+            db.commit()
+            db.refresh(b)
+            committed_record = {"type": "budget_item", "id": b.id}
+        elif resolved_target == "idea":
             idea = RenovationIdea(
                 project_id=project_id,
                 room_id=parsed.get("room_id"),
                 linked_task_id=parsed.get("task_id"),
-                title=parsed.get("title") or payload.text[:28],
+                title=parsed.get("title") or note_text[:28],
                 category=parsed.get("category") or "收纳巧思",
                 source="速记灵感",
-                content=parsed.get("description") or payload.text,
+                content=parsed.get("description") or note_text,
                 image_urls=payload.image_urls,
                 status="决定采用",
             )
@@ -214,9 +244,9 @@ def quick_note_parse_or_commit(
                 project_id=project_id,
                 room_id=parsed.get("room_id"),
                 task_id=parsed.get("task_id"),
-                title=parsed.get("title") or payload.text[:28],
+                title=parsed.get("title") or note_text[:28],
                 severity=parsed.get("severity") or "medium",
-                description=parsed.get("description") or payload.text,
+                description=parsed.get("description") or note_text,
                 suggestion="现场速记转入待办，请跟进确认。",
                 before_images=payload.image_urls,
                 status="open",
@@ -227,7 +257,7 @@ def quick_note_parse_or_commit(
             evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
             committed_record = {"type": "rectification_issue", "id": issue.id}
 
-    return {"parsed": parsed, "committed": committed_record}
+    return {"parsed": parsed, "committed": committed_record, "image_urls": payload.image_urls}
 
 
 @router.get("/projects/{project_id}/rectifications", response_model=list[RectificationOut])
