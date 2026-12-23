@@ -774,3 +774,198 @@ def test_p2_ai_test_and_scoped_shares(tmp_path: Path, monkeypatch):
         filtered_by_task = client.get(f"/api/share/{all_share['token']}?task_id={t2['id']}").json()
         assert len(filtered_by_task["issues"]) == 1
         assert filtered_by_task["issues"][0]["title"] == "客厅踢脚线缝隙"
+
+
+def test_smart_home_module_and_budget_sync(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_smart.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    with TestClient(app) as client:
+        pid = client.get("/api/projects").json()[0]["id"]
+        rooms = client.get(f"/api/projects/{pid}/rooms").json()
+        tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+        living = next(r for r in rooms if r["name"] == "客厅餐厅")
+        mep = next(t for t in tasks if t["code"] == "mep_briefing")
+
+        base_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        base_contract = base_budget["total_contract"]
+        base_paid = base_budget["total_paid"]
+        base_comparing = base_budget["total_comparing"]
+
+        # 1. Create Smart Home Design Plan with blueprint image + design & commissioning fee
+        plan_res = client.post(
+            f"/api/projects/{pid}/smart-home/plans",
+            data={
+                "title": "全屋Aqara调光与网络拓扑方案",
+                "ecosystem": "Aqara / 绿米",
+                "wiring_mode": "全屋零火线 + Zigbee 3.0 + PoE/Matter",
+                "version": "v1",
+                "status": "水电交底中",
+                "linked_task_id": str(mep["id"]),
+                "design_fee": "800",
+                "install_fee": "1200",
+                "paid_amount": "500",
+                "included_in_budget": "true",
+                "wiring_requirements_json": '["全屋开关底盒预留零火线", "客厅电动窗帘盒留220V插座"]',
+                "scenes_json": '[{"name":"回家模式","trigger":"门锁开锁","action":"玄关亮灯"}]',
+                "notes": "弱电箱放在电视柜内散热位置",
+            },
+            files={"files": ("topology.png", io.BytesIO(b"fake-png"), "image/png")},
+        )
+        assert plan_res.status_code == 200
+        plan = plan_res.json()
+        assert len(plan["image_urls"]) == 1
+        assert plan["synced_material_id"] is not None
+
+        # Verify plan fee (2000 confirmed, 500 paid) synced into total renovation budget
+        after_plan_budget = client.get(f"/api/projects/{pid}/budget").json()
+        assert after_plan_budget["summary"]["total_contract"] == round(base_contract + 2000.0, 2)
+        assert after_plan_budget["summary"]["total_paid"] == round(base_paid + 500.0, 2)
+        assert any(row["category"] == "全屋智能" for row in after_plan_budget["category_rollup"])
+
+        # Apply smart plan requirements directly to linked construction task
+        applied = client.post(f"/api/smart-home/plans/{plan['id']}/apply-to-task")
+        assert applied.status_code == 200
+        assert applied.json()["plan"]["status"] == "点位已确认"
+        updated_mep = next(t for t in client.get(f"/api/projects/{pid}/tasks").json()["tasks"] if t["id"] == mep["id"])
+        assert "全屋Aqara调光与网络拓扑方案" in updated_mep["construction_notes"]
+
+        # 2. Create Smart Home Devices (with brand, price, image) + compare group deduplication
+        sw_res = client.post(
+            f"/api/projects/{pid}/smart-home/devices",
+            data={
+                "plan_id": str(plan["id"]),
+                "room_id": str(living["id"]),
+                "category": "智能开关与面板",
+                "name": "Z1 Pro 零火三键开关",
+                "brand": "Aqara",
+                "model": "Z1 Pro",
+                "ecosystem": "Aqara / 绿米",
+                "protocol": "Zigbee 3.0",
+                "power_type": "需零火线(86底盒)",
+                "unit": "个",
+                "quantity": "10",
+                "unit_price": "220",
+                "install_fee": "0",
+                "paid_amount": "1000",
+                "status": "已付定金",
+                "included_in_budget": "true",
+                "supplier": "Aqara官方旗舰店",
+            },
+            files={"files": ("switch.jpg", io.BytesIO(b"fake-jpg"), "image/jpeg")},
+        )
+        assert sw_res.status_code == 200
+        sw = sw_res.json()
+        assert sw["brand"] == "Aqara"
+        assert sw["total_price"] == 2200.0
+        assert len(sw["image_urls"]) == 1
+
+        # Missing gateway radar should flag Aqara Zigbee subdevice without gateway
+        sh_mid = client.get(f"/api/projects/{pid}/smart-home").json()
+        assert sh_mid["wiring_radar"]["neutral_wire_total"] == 10.0
+        assert len(sh_mid["wiring_radar"]["missing_gateway_ecosystems"]) == 1
+        assert sh_mid["wiring_radar"]["missing_gateway_ecosystems"][0]["ecosystem"] == "Aqara / 绿米"
+
+        # Two competing smart door locks in compare_group
+        lock1 = client.post(
+            f"/api/projects/{pid}/smart-home/devices",
+            data={
+                "room_id": str(living["id"]),
+                "category": "门锁与安防监控",
+                "compare_group": "入户智能门锁",
+                "name": "Aqara U200 门锁",
+                "brand": "Aqara",
+                "unit": "把",
+                "quantity": "1",
+                "unit_price": "2000",
+                "status": "比价中",
+            },
+        ).json()
+        lock2 = client.post(
+            f"/api/projects/{pid}/smart-home/devices",
+            data={
+                "room_id": str(living["id"]),
+                "category": "门锁与安防监控",
+                "compare_group": "入户智能门锁",
+                "name": "鹿客 S50M Pro",
+                "brand": "鹿客",
+                "unit": "把",
+                "quantity": "1",
+                "unit_price": "2600",
+                "status": "比价中",
+            },
+        ).json()
+
+        # Total comparing increases by avg (2000+2600)/2 = 2300, confirmed = base + 2000 (plan) + 2200 (switch)
+        after_devs_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        assert after_devs_budget["total_contract"] == round(base_contract + 4200.0, 2)
+        assert after_devs_budget["total_paid"] == round(base_paid + 1500.0, 2)
+        assert after_devs_budget["total_comparing"] == round(base_comparing + 2300.0, 2)
+        assert after_devs_budget["smart_home_total"] == 6500.0
+
+        # Lock winning quote -> lock2 becomes 已淘汰, total_contract adds 2000, comparing drops by 2300
+        win_res = client.post(f"/api/smart-home/devices/{lock1['id']}/select").json()
+        assert win_res["selected"]["status"] == "已定未付"
+        assert lock2["id"] in win_res["eliminated_ids"]
+
+        after_win_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        assert after_win_budget["total_contract"] == round(base_contract + 6200.0, 2)
+        assert after_win_budget["total_comparing"] == base_comparing
+
+        # 3. Update device price -> updates budget immediately
+        client.patch(f"/api/smart-home/devices/{sw['id']}", json={"quantity": 12, "paid_amount": 2640, "status": "已安装调试"})
+        after_edit_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        # 12 * 220 = 2640 (was 2200 -> +440), paid +1640
+        assert after_edit_budget["total_contract"] == round(base_contract + 6640.0, 2)
+        assert after_edit_budget["total_paid"] == round(base_paid + 3140.0, 2)
+
+        # 4. Delete device removes synced expense from total budget immediately
+        assert client.delete(f"/api/smart-home/devices/{lock1['id']}").status_code == 200
+        sh_after_del = client.get(f"/api/projects/{pid}/smart-home").json()
+        assert all(d["id"] != lock1["id"] for d in sh_after_del["devices"])
+        after_del_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        assert after_del_budget["total_contract"] == round(base_contract + 4640.0, 2)
+        assert after_del_budget["smart_home_confirmed"] == 4640.0
+
+        # 5. Bidirectional material edit syncs back to SmartHomeDevice
+        mat_id = sw["synced_material_id"]
+        mat_patch = client.patch(f"/api/materials/{mat_id}", json={"extra_fee": 100.0})
+        assert mat_patch.status_code == 200
+        assert mat_patch.json()["total_price"] == 2740.0
+        sh_after_mat_patch = client.get(f"/api/projects/{pid}/smart-home").json()
+        updated_sw = next(d for d in sh_after_mat_patch["devices"] if d["id"] == sw["id"])
+        assert updated_sw["install_fee"] == 100.0
+        assert updated_sw["total_price"] == 2740.0
+
+        # 6. Preset import works cleanly and syncs into total projected budget
+        preset_res = client.post(f"/api/projects/{pid}/smart-home/presets", json={"preset_key": "mijia_starter"})
+        assert preset_res.status_code == 200
+        assert preset_res.json()["created_devices_count"] >= 5
+        after_preset_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        assert after_preset_budget["total_projected"] > after_del_budget["total_projected"]
+
+        # 7. Delete plan removes plan fee while keeping devices
+        assert client.delete(f"/api/smart-home/plans/{plan['id']}").status_code == 200
+        after_plan_del_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
+        assert after_plan_del_budget["total_contract"] < after_preset_budget["total_contract"]
+

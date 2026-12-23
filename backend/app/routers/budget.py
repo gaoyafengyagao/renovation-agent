@@ -94,6 +94,12 @@ def get_budget_overview(project_id: int, db: Session = Depends(get_db)):
 
     duplicate_warnings = detect_budget_overlaps(items, mat_items, appliances)
 
+    smart_mats = [
+        m for m in mat_items
+        if m.smart_device_id is not None or m.smart_plan_id is not None or normalize_category(m.category) == "全屋智能"
+    ]
+    smart_summary = summarize_materials(smart_mats)
+
     return {
         "summary": {
             "project_total_budget": project.total_budget,
@@ -108,6 +114,10 @@ def get_budget_overview(project_id: int, db: Session = Depends(get_db)):
             "active_compare_groups": mat_summary["active_compare_groups"],
             "excluded_materials_count": mat_summary["excluded_count"],
             "eliminated_materials_count": mat_summary["eliminated_count"],
+            "smart_home_total": smart_summary["total_amount"],
+            "smart_home_confirmed": smart_summary["confirmed_amount"],
+            "smart_home_paid": smart_summary["total_paid"],
+            "smart_home_count": len(smart_mats),
         },
         "category_rollup": category_rollup,
         "duplicate_warnings": duplicate_warnings,
@@ -129,59 +139,6 @@ def create_budget_item(
     db.commit()
     db.refresh(item)
     return item
-
-
-@router.delete("/budget/items/{item_id}")
-def delete_budget_item(
-    item_id: int,
-    _ctx: dict = Depends(require_owner),
-    db: Session = Depends(get_db),
-):
-    item = db.query(BudgetItem).filter(BudgetItem.id == item_id).first()
-    if not item:
-        raise HTTPException(status_code=404, detail="Budget item not found")
-    db.delete(item)
-    db.commit()
-    return {"ok": True}
-
-
-@router.post("/budget/items/{item_id}/move-to-materials", response_model=dict)
-def move_budget_item_to_materials(
-    item_id: int,
-    _ctx: dict = Depends(require_owner),
-    db: Session = Depends(get_db),
-):
-    """Move an ad-hoc purchase item from BudgetItem into MaterialPriceItem to avoid double counting."""
-    item = db.query(BudgetItem).filter(BudgetItem.id == item_id).first()
-    if not item:
-        raise HTTPException(status_code=404, detail="Budget item not found")
-
-    target_cat = normalize_category(item.category)
-    price = max(item.contract_amount or 0.0, item.paid_amount or 0.0, item.budget_amount or 0.0)
-    paid = item.paid_amount or 0.0
-    mat_status = "已结清" if (price > 0 and paid >= price) else ("已付定金" if paid > 0 else "已定未付")
-
-    mat = MaterialPriceItem(
-        project_id=item.project_id,
-        category=target_cat,
-        compare_group=item.item_name,
-        name=item.item_name,
-        brand_spec="",
-        unit="项",
-        quantity=1.0,
-        unit_price=price,
-        extra_fee=0.0,
-        total_price=price,
-        paid_amount=paid,
-        status=mat_status,
-        included_in_budget=True,
-        notes=item.notes or "由预算台账转入材料价格明细",
-    )
-    db.add(mat)
-    db.delete(item)
-    db.commit()
-    db.refresh(mat)
-    return {"moved": True, "material_item": MaterialPriceOut.model_validate(mat)}
 
 
 @router.patch("/budget/items/{item_id}", response_model=BudgetItemOut)

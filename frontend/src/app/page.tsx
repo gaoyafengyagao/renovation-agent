@@ -304,8 +304,8 @@ export default function DashboardPage() {
         </Link>
       </div>
 
-      {/* Quick Access to Blueprints, Material Pricing & Ideas */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* Quick Access to Blueprints, Material Pricing, Smart Home & Ideas */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Link
           href="/documents"
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
@@ -325,6 +325,20 @@ export default function DashboardPage() {
             <div className="text-xs text-slate-400 mt-0.5">单价计算与同组比价去重</div>
           </div>
           <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
+        </Link>
+        <Link
+          href="/smart-home"
+          className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
+        >
+          <div>
+            <div className="text-sm font-bold text-slate-100">全屋智能 · 设计与设备</div>
+            <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+              {(budget?.summary.smart_home_total || 0) > 0
+                ? `已同步 ¥${(budget?.summary.smart_home_total || 0).toLocaleString()} 至总费用`
+                : "智能方案、品牌设备与费用同步"}
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-indigo-400 shrink-0" />
         </Link>
         <Link
           href="/ideas"

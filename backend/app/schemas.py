@@ -449,6 +449,8 @@ class MaterialPriceOut(ORMModel):
     project_id: int
     room_id: int | None
     appliance_id: int | None
+    smart_device_id: int | None = None
+    smart_plan_id: int | None = None
     category: str
     compare_group: str
     name: str
@@ -492,6 +494,107 @@ class RenovationIdeaOut(ORMModel):
     image_urls: list
     status: str
     created_at: datetime
+
+
+# --- Smart Home Design & Devices ---
+class SmartHomePlanUpdate(BaseModel):
+    room_id: int | None = None
+    linked_task_id: int | None = None
+    title: str | None = None
+    ecosystem: str | None = None
+    wiring_mode: str | None = None
+    version: str | None = None
+    status: str | None = None
+    design_fee: float | None = None
+    install_fee: float | None = None
+    paid_amount: float | None = None
+    included_in_budget: bool | None = None
+    scenes: list[dict] | None = None
+    wiring_requirements: list[str] | None = None
+    image_urls: list[str] | None = None
+    notes: str | None = None
+
+
+class SmartHomePlanOut(ORMModel):
+    id: int
+    project_id: int
+    room_id: int | None
+    linked_task_id: int | None
+    title: str
+    ecosystem: str
+    wiring_mode: str
+    version: str
+    status: str
+    design_fee: float
+    install_fee: float
+    paid_amount: float
+    included_in_budget: bool
+    scenes: list
+    wiring_requirements: list
+    image_urls: list
+    notes: str
+    created_at: datetime
+    synced_material_id: int | None = None
+
+
+class SmartHomeDeviceUpdate(BaseModel):
+    plan_id: int | None = None
+    room_id: int | None = None
+    linked_task_id: int | None = None
+    category: str | None = None
+    compare_group: str | None = None
+    name: str | None = None
+    brand: str | None = None
+    model: str | None = None
+    ecosystem: str | None = None
+    protocol: str | None = None
+    power_type: str | None = None
+    unit: str | None = None
+    quantity: float | None = None
+    unit_price: float | None = None
+    install_fee: float | None = None
+    total_price: float | None = None
+    paid_amount: float | None = None
+    status: str | None = None
+    included_in_budget: bool | None = None
+    supplier: str | None = None
+    image_urls: list[str] | None = None
+    specs: dict | None = None
+    notes: str | None = None
+
+
+class SmartHomeDeviceOut(ORMModel):
+    id: int
+    project_id: int
+    plan_id: int | None
+    room_id: int | None
+    linked_task_id: int | None
+    category: str
+    compare_group: str
+    name: str
+    brand: str
+    model: str
+    ecosystem: str
+    protocol: str
+    power_type: str
+    unit: str
+    quantity: float
+    unit_price: float
+    install_fee: float
+    total_price: float
+    paid_amount: float
+    status: str
+    included_in_budget: bool
+    supplier: str
+    image_urls: list
+    specs: dict
+    notes: str
+    created_at: datetime
+    synced_material_id: int | None = None
+
+
+class SmartHomePresetRequest(BaseModel):
+    preset_key: str = "mijia_starter"
 
 
 class AiModelSyncRequest(BaseModel):

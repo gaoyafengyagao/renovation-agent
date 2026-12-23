@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { CheckCircle2, Download, Edit3, Plus, Search, Trash2, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api } from "@/lib/api";
 import type { MaterialPriceItem, MaterialsResponse, Room } from "@/lib/types";
 
-const CATEGORIES = ["全部", "主材", "辅料", "电器", "门窗", "定制", "软装", "其它"];
+const CATEGORIES = ["全部", "主材", "辅料", "电器", "全屋智能", "门窗", "定制", "软装", "其它"];
 const STATUS_LIST = ["比价中", "已定未付", "已付定金", "已结清", "已淘汰"];
 const UNITS = ["㎡", "米", "台", "套", "扇", "块", "桶", "项"];
 
@@ -330,6 +331,14 @@ export default function MaterialsPage() {
                         1:1 关联买装台账
                       </span>
                     )}
+                    {(it.smart_device_id || it.smart_plan_id) && (
+                      <Link
+                        href="/smart-home"
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 hover:underline"
+                      >
+                        1:1 关联全屋智能
+                      </Link>
+                    )}
                     {it.included_in_budget === false && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/25">
                         仅核对不计预算
@@ -397,6 +406,14 @@ export default function MaterialsPage() {
                   {it.category}
                 </span>
                 <span className={`font-bold text-sm text-slate-100 ${it.status === "已淘汰" ? "line-through" : ""}`}>{it.name}</span>
+                {(it.smart_device_id || it.smart_plan_id) && (
+                  <Link
+                    href="/smart-home"
+                    className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-400/25"
+                  >
+                    关联全屋智能
+                  </Link>
+                )}
               </div>
               <select
                 value={it.status}

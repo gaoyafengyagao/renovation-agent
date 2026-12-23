@@ -193,6 +193,10 @@ export interface BudgetOverview {
     active_compare_groups?: number;
     excluded_materials_count?: number;
     eliminated_materials_count?: number;
+    smart_home_total?: number;
+    smart_home_confirmed?: number;
+    smart_home_paid?: number;
+    smart_home_count?: number;
   };
   category_rollup?: {
     category: string;
@@ -273,6 +277,8 @@ export interface MaterialPriceItem {
   project_id: number;
   room_id: number | null;
   appliance_id?: number | null;
+  smart_device_id?: number | null;
+  smart_plan_id?: number | null;
   category: string;
   compare_group: string;
   name: string;
@@ -320,4 +326,99 @@ export interface MaterialsResponse {
     eliminated_count?: number;
   };
   items: MaterialPriceItem[];
+}
+
+export interface SmartHomeScene {
+  name: string;
+  trigger: string;
+  action: string;
+}
+
+export interface SmartHomePlan {
+  id: number;
+  project_id: number;
+  room_id: number | null;
+  linked_task_id: number | null;
+  title: string;
+  ecosystem: string;
+  wiring_mode: string;
+  version: string;
+  status: string;
+  design_fee: number;
+  install_fee: number;
+  paid_amount: number;
+  included_in_budget: boolean;
+  scenes: SmartHomeScene[];
+  wiring_requirements: string[];
+  image_urls: string[];
+  notes: string;
+  created_at: string;
+  synced_material_id?: number | null;
+}
+
+export interface SmartHomeDevice {
+  id: number;
+  project_id: number;
+  plan_id: number | null;
+  room_id: number | null;
+  linked_task_id: number | null;
+  category: string;
+  compare_group: string;
+  name: string;
+  brand: string;
+  model: string;
+  ecosystem: string;
+  protocol: string;
+  power_type: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  install_fee: number;
+  total_price: number;
+  paid_amount: number;
+  status: string;
+  included_in_budget: boolean;
+  supplier: string;
+  image_urls: string[];
+  specs: Record<string, string>;
+  notes: string;
+  created_at: string;
+  synced_material_id?: number | null;
+}
+
+export interface SmartHomeSummary {
+  plans_count: number;
+  devices_count: number;
+  active_devices_count: number;
+  total_device_quantity: number;
+  plans_fee_total: number;
+  total_amount: number;
+  confirmed_amount: number;
+  comparing_amount: number;
+  total_paid: number;
+  pending_payment: number;
+  budget_planned: number;
+  active_compare_groups: number;
+  excluded_count: number;
+  eliminated_count: number;
+  by_brand: Record<string, number>;
+  by_category: Record<string, number>;
+  by_room: Record<string, number>;
+  by_ecosystem_count: Record<string, number>;
+}
+
+export interface SmartHomeWiringRadar {
+  neutral_wire_total: number;
+  neutral_wire_rooms: { room_name: string; count: number; devices: string[] }[];
+  outlet_220v_devices: { id: number; name: string; brand: string; room_name: string; quantity: number; unit: string }[];
+  poe_devices: { id: number; name: string; brand: string; room_name: string; quantity: number; unit: string }[];
+  driver_devices: { id: number; name: string; brand: string; room_name: string; quantity: number; unit: string }[];
+  missing_gateway_ecosystems: { ecosystem: string; subdevice_count: number; sample_devices: string[] }[];
+}
+
+export interface SmartHomeOverview {
+  plans: SmartHomePlan[];
+  devices: SmartHomeDevice[];
+  summary: SmartHomeSummary;
+  wiring_radar: SmartHomeWiringRadar;
 }

@@ -182,11 +182,11 @@ export default function BudgetPage() {
       <div className="sci-panel rounded-2xl p-3.5 text-xs text-slate-300 flex items-start gap-2 border-cyan-500/25">
         <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
         <div className="space-y-0.5">
-          <div className="font-semibold text-cyan-200">三表记账边界（避免重复统计）</div>
+          <div className="font-semibold text-cyan-200">多表记账边界（避免重复统计）</div>
           <div>
             • <strong className="text-slate-100">资金预算台账（本页）</strong>：记录各品类<strong className="text-slate-100">总预算额度</strong>、<strong className="text-slate-100">半包/施工合同</strong>、<strong className="text-slate-100">施工增项</strong>与阶段付款。
             <br />• <strong className="text-slate-100">材料价格台账</strong>：记录自购主材/门窗/定制/电器的单价数量与多商家比价（同“比价组”自动去重，不虚增总额）。
-            <br />• <strong className="text-slate-100">买装防呆台账</strong>：专注尺寸校验与下单倒计时，可 1:1 联动同步至材料价格台账。
+            <br />• <strong className="text-slate-100">全屋智能 & 买装防呆</strong>：在【全屋智能】录入的设计调试费与设备费用会自动同步计入总费用；【买装防呆】支持 1:1 联动同步。
           </div>
         </div>
       </div>
@@ -319,21 +319,36 @@ export default function BudgetPage() {
         </section>
       )}
 
-      {matSummary && (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {matSummary && (
+          <Link
+            href="/materials"
+            className="bg-cyan-500/10 border border-cyan-400/30 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-cyan-500/15 transition"
+          >
+            <div className="text-xs sm:text-sm text-cyan-100 tabular-nums">
+              <strong className="text-cyan-300">材料价格台账联动：</strong>已登记 {matSummary.count} 项明细（含智能设备同步），去重预计{" "}
+              <span className="font-bold text-slate-100">¥{matSummary.total_amount.toLocaleString()}</span>（已付 ¥
+              {matSummary.total_paid.toLocaleString()}）
+            </div>
+            <span className="text-xs font-semibold text-cyan-300 inline-flex items-center gap-1 shrink-0">
+              去登记与比价 <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </Link>
+        )}
         <Link
-          href="/materials"
-          className="bg-cyan-500/10 border border-cyan-400/30 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-cyan-500/15 transition"
+          href="/smart-home"
+          className="bg-indigo-500/10 border border-indigo-400/30 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-indigo-500/15 transition"
         >
-          <div className="text-xs sm:text-sm text-cyan-100 tabular-nums">
-            <strong className="text-cyan-300">材料价格台账联动：</strong>已登记 {matSummary.count} 项主材/辅料/电器/门窗报价，去重预计{" "}
-            <span className="font-bold text-white">¥{matSummary.total_amount.toLocaleString()}</span>（已付 ¥
-            {matSummary.total_paid.toLocaleString()}）
+          <div className="text-xs sm:text-sm text-indigo-200 tabular-nums">
+            <strong className="text-indigo-300">全屋智能费用同步：</strong>已同步 {data.summary.smart_home_count || 0} 项智能方案/设备，预计{" "}
+            <span className="font-bold text-slate-100">¥{(data.summary.smart_home_total || 0).toLocaleString()}</span>（已付 ¥
+            {(data.summary.smart_home_paid || 0).toLocaleString()}）
           </div>
-          <span className="text-xs font-semibold text-cyan-300 inline-flex items-center gap-1 shrink-0">
-            去登记与比价 <ArrowRight className="w-3.5 h-3.5" />
+          <span className="text-xs font-semibold text-indigo-300 inline-flex items-center gap-1 shrink-0">
+            去管理全屋智能 <ArrowRight className="w-3.5 h-3.5" />
           </span>
         </Link>
-      )}
+      </div>
 
       {errorMsg && (
         <div className="bg-rose-500/15 border border-rose-400/40 text-rose-200 rounded-xl p-3 text-sm flex items-center gap-2">
@@ -357,6 +372,7 @@ export default function BudgetPage() {
               <option value="主材">主材</option>
               <option value="全屋定制">全屋定制</option>
               <option value="大家电">大家电</option>
+              <option value="全屋智能">全屋智能</option>
               <option value="软装家具">软装家具</option>
             </select>
             <input

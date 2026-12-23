@@ -263,6 +263,8 @@ class MaterialPriceItem(Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"), nullable=True)
     appliance_id: Mapped[int | None] = mapped_column(ForeignKey("appliance_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    smart_device_id: Mapped[int | None] = mapped_column(ForeignKey("smart_home_devices.id", ondelete="CASCADE"), nullable=True, index=True)
+    smart_plan_id: Mapped[int | None] = mapped_column(ForeignKey("smart_home_plans.id", ondelete="CASCADE"), nullable=True, index=True)
     category: Mapped[str] = mapped_column(String(32), default="主材", index=True)
     compare_group: Mapped[str] = mapped_column(String(120), default="", index=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -294,6 +296,60 @@ class RenovationIdea(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(24), default="决定采用", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class SmartHomePlan(Base):
+    __tablename__ = "smart_home_plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"), nullable=True)
+    linked_task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    ecosystem: Mapped[str] = mapped_column(String(64), default="米家 / 小米")
+    wiring_mode: Mapped[str] = mapped_column(String(64), default="全屋零火线 + Zigbee/Mesh")
+    version: Mapped[str] = mapped_column(String(32), default="v1")
+    status: Mapped[str] = mapped_column(String(32), default="方案构思", index=True)
+    design_fee: Mapped[float] = mapped_column(Float, default=0.0)
+    install_fee: Mapped[float] = mapped_column(Float, default=0.0)
+    paid_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    included_in_budget: Mapped[bool] = mapped_column(Boolean, default=True)
+    scenes: Mapped[list] = mapped_column(JSON, default=list)
+    wiring_requirements: Mapped[list] = mapped_column(JSON, default=list)
+    image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class SmartHomeDevice(Base):
+    __tablename__ = "smart_home_devices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    plan_id: Mapped[int | None] = mapped_column(ForeignKey("smart_home_plans.id", ondelete="SET NULL"), nullable=True, index=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"), nullable=True)
+    linked_task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
+    category: Mapped[str] = mapped_column(String(48), default="智能开关与面板", index=True)
+    compare_group: Mapped[str] = mapped_column(String(120), default="", index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    brand: Mapped[str] = mapped_column(String(80), default="", index=True)
+    model: Mapped[str] = mapped_column(String(120), default="")
+    ecosystem: Mapped[str] = mapped_column(String(64), default="米家 / 小米")
+    protocol: Mapped[str] = mapped_column(String(48), default="Zigbee 3.0")
+    power_type: Mapped[str] = mapped_column(String(64), default="需零火线(86底盒)")
+    unit: Mapped[str] = mapped_column(String(24), default="个")
+    quantity: Mapped[float] = mapped_column(Float, default=1.0)
+    unit_price: Mapped[float] = mapped_column(Float, default=0.0)
+    install_fee: Mapped[float] = mapped_column(Float, default=0.0)
+    total_price: Mapped[float] = mapped_column(Float, default=0.0)
+    paid_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), default="比价中", index=True)
+    included_in_budget: Mapped[bool] = mapped_column(Boolean, default=True)
+    supplier: Mapped[str] = mapped_column(String(120), default="")
+    image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    specs: Mapped[dict] = mapped_column(JSON, default=dict)
+    notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
