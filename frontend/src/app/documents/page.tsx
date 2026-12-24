@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, Eye, FileText, Plus, Trash2, Upload, X } from "lucide-react";
+import { Download, Eye, FileCode2, FileText, Plus, Trash2 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { AttachmentDropzone, EntityAttachmentBar } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import { api, compressImageIfNeeded, downloadAttachment, isImageFile, isImageUrl, withBasePath } from "@/lib/api";
 import type { DesignDocument, Room } from "@/lib/types";
 
 const DOC_TYPES = [
@@ -16,17 +18,13 @@ const DOC_TYPES = [
   "合同与其它资料",
 ];
 
-function isImageUrl(url: string) {
-  return /\.(jpg|jpeg|png|webp|gif)$/i.test(url);
-}
-
 export default function DocumentsPage() {
   const { activeProject, isOwner, notify, requestConfirm } = useProject();
   const [docs, setDocs] = useState<DesignDocument[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeType, setActiveType] = useState("全部");
   const [showAdd, setShowAdd] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [form, setForm] = useState({
@@ -48,7 +46,7 @@ export default function DocumentsPage() {
     ceiling_height: "",
     style_note: "",
   });
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -92,13 +90,14 @@ export default function DocumentsPage() {
       if (form.room_id) fd.append("room_id", form.room_id);
       fd.append("specs_json", JSON.stringify(specs));
       fd.append("notes", form.notes);
-      if (file) {
-        const processed = file.type.startsWith("image/") ? await compressImageIfNeeded(file, 2200) : file;
-        fd.append("file", processed);
+      for (let i = 0; i < files.length; i++) {
+        const raw = files[i];
+        const processed = isImageFile(raw) ? await compressImageIfNeeded(raw, 2200) : raw;
+        fd.append(i === 0 ? "file" : "files", processed);
       }
       await api.upload(`/api/projects/${activeProject.id}/documents`, fd);
       setShowAdd(false);
-      setFile(null);
+      setFiles([]);
       setForm({
         doc_type: form.doc_type,
         title: "",
@@ -316,18 +315,16 @@ export default function DocumentsPage() {
             className="w-full border rounded-lg px-3 py-2 text-sm"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#060b19]/80 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-              <Upload className="w-4 h-4 text-cyan-400" />
-              <span>{file ? file.name : "上传图纸或资料文件（图片/PDF/CAD/Excel）"}</span>
-              <input
-                type="file"
-                accept="image/*,.pdf,.dwg,.dxf,.xlsx,.xls,.csv,.doc,.docx,.txt"
-                className="hidden"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-              />
-            </label>
-            <div className="flex gap-2">
+          <div className="space-y-3">
+            <AttachmentDropzone
+              files={files}
+              onChange={setFiles}
+              enableWindowPaste={showAdd}
+              onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个图片/附件`, "success")}
+              title="上传或直接 Ctrl+V 粘贴图纸、截图或附件（支持多文件）"
+              hint="支持 JPG/PNG/WebP/SVG、PDF、Markdown(.md)、HTML、CAD(.dwg/.dxf)、Excel/Word 等"
+            />
+            <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowAdd(false)} className="px-3 py-1.5 text-slate-400">
                 取消
               </button>
@@ -359,16 +356,30 @@ export default function DocumentsPage() {
                     <img src={withBasePath(doc.file_url)} alt={doc.title} className="w-full h-full object-cover" />
                     <button
                       type="button"
-                      onClick={() => setPreviewUrl(doc.file_url)}
+                      onClick={() => setPreviewTarget({ url: doc.file_url, name: doc.file_name || doc.title })}
                       className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-cyan-200 text-xs font-medium gap-1"
                     >
                       <Eye className="w-4 h-4" /> 点击放大看图
                     </button>
                   </div>
+                ) : doc.file_url ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTarget({ url: doc.file_url, name: doc.file_name || doc.title })}
+                    className="h-28 w-full bg-[#060b19]/80 border-b border-cyan-500/15 flex items-center justify-center text-slate-300 hover:bg-cyan-500/5 gap-2 text-xs px-4 transition"
+                  >
+                    {/\.(md|markdown|html|htm|json|txt)$/i.test(doc.file_name || doc.file_url) ? (
+                      <FileCode2 className="w-6 h-6 text-indigo-300 shrink-0" />
+                    ) : (
+                      <FileText className="w-6 h-6 text-cyan-400 shrink-0" />
+                    )}
+                    <span className="truncate">{doc.file_name || "点击在线预览"}</span>
+                    <span className="text-[11px] text-cyan-300 shrink-0">预览</span>
+                  </button>
                 ) : (
-                  <div className="h-28 bg-[#060b19]/80 border-b border-cyan-500/15 flex items-center justify-center text-slate-400 gap-2 text-xs px-4">
-                    <FileText className="w-6 h-6 text-cyan-400 shrink-0" />
-                    <span className="truncate">{doc.file_name || "纯参数记录（未附文件）"}</span>
+                  <div className="h-24 bg-[#060b19]/80 border-b border-cyan-500/15 flex items-center justify-center text-slate-400 gap-2 text-xs px-4">
+                    <FileText className="w-5 h-5 text-cyan-400/70 shrink-0" />
+                    <span>纯参数记录（可下方补充附件）</span>
                   </div>
                 )}
 
@@ -412,20 +423,37 @@ export default function DocumentsPage() {
                     )}
 
                     {doc.notes && <p className="text-xs text-slate-400 leading-relaxed">{doc.notes}</p>}
+
+                    <EntityAttachmentBar
+                      entityType="document"
+                      entityId={doc.id}
+                      attachments={doc.attachments}
+                      canDelete={isOwner}
+                      onChanged={loadData}
+                      onPreview={setPreviewTarget}
+                      notify={notify}
+                    />
                   </div>
 
                   {doc.file_url && (
-                    <div className="pt-2 border-t border-cyan-500/15 flex items-center justify-between text-xs">
-                      <span className="text-slate-500 truncate max-w-[160px]">{doc.file_name}</span>
-                      <a
-                        href={withBasePath(doc.file_url)}
-                        target="_blank"
-                        rel="noreferrer"
-                        download={doc.file_name || undefined}
-                        className="inline-flex items-center gap-1 text-cyan-300 font-medium hover:underline shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5" /> 查看/下载
-                      </a>
+                    <div className="pt-2 border-t border-cyan-500/15 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-500 truncate max-w-[140px]">{doc.file_name}</span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewTarget({ url: doc.file_url, name: doc.file_name || doc.title })}
+                          className="inline-flex items-center gap-1 text-indigo-300 font-medium hover:underline"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> 预览
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadAttachment(doc.file_url, doc.file_name || doc.title)}
+                          className="inline-flex items-center gap-1 text-cyan-300 font-medium hover:underline"
+                        >
+                          <Download className="w-3.5 h-3.5" /> 下载
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -435,26 +463,7 @@ export default function DocumentsPage() {
         </div>
       )}
 
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-slate-800/80 text-cyan-200 hover:bg-slate-700"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={withBasePath(previewUrl)}
-            alt="图纸大图"
-            className="max-w-full max-h-[90vh] object-contain rounded-xl border border-cyan-500/30 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

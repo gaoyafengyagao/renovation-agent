@@ -27,7 +27,7 @@ from ..services.smart_home_sync import (
     sync_device_to_material,
     sync_plan_to_material,
 )
-from ..services.storage import save_upload_file
+from ..services.storage import split_and_save_files
 
 router = APIRouter(prefix="/api", tags=["smart_home"])
 
@@ -306,10 +306,7 @@ async def create_smart_home_plan(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    saved_urls: list[str] = []
-    for f in files:
-        if f and f.filename:
-            saved_urls.append(await save_upload_file(f, "smart_home"))
+    saved_urls, saved_attachments = await split_and_save_files(files, "smart_home")
 
     plan = SmartHomePlan(
         project_id=project_id,
@@ -327,6 +324,7 @@ async def create_smart_home_plan(
         scenes=_parse_json_list(scenes_json),
         wiring_requirements=_parse_json_list(wiring_requirements_json),
         image_urls=saved_urls,
+        attachments=saved_attachments,
         notes=notes.strip(),
     )
     db.add(plan)
@@ -364,11 +362,9 @@ async def add_smart_home_plan_images(
     plan = db.query(SmartHomePlan).filter(SmartHomePlan.id == plan_id).first()
     if not plan:
         raise HTTPException(status_code=404, detail="Smart home plan not found")
-    urls = list(plan.image_urls or [])
-    for f in files:
-        if f and f.filename:
-            urls.append(await save_upload_file(f, "smart_home"))
-    plan.image_urls = urls
+    new_urls, new_atts = await split_and_save_files(files, "smart_home")
+    plan.image_urls = list(plan.image_urls or []) + new_urls
+    plan.attachments = list(plan.attachments or []) + new_atts
     db.commit()
     db.refresh(plan)
     return _serialize_plans(db, [plan])[0]
@@ -451,10 +447,7 @@ async def create_smart_home_device(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    saved_urls: list[str] = []
-    for f in files:
-        if f and f.filename:
-            saved_urls.append(await save_upload_file(f, "smart_home"))
+    saved_urls, saved_attachments = await split_and_save_files(files, "smart_home")
 
     computed_total = compute_smart_device_total(quantity, unit_price, install_fee, total_price)
     device = SmartHomeDevice(
@@ -480,6 +473,7 @@ async def create_smart_home_device(
         included_in_budget=included_in_budget,
         supplier=supplier.strip(),
         image_urls=saved_urls,
+        attachments=saved_attachments,
         specs=_parse_json_dict(specs_json),
         notes=notes.strip(),
     )
@@ -526,11 +520,9 @@ async def add_smart_home_device_images(
     device = db.query(SmartHomeDevice).filter(SmartHomeDevice.id == device_id).first()
     if not device:
         raise HTTPException(status_code=404, detail="Smart home device not found")
-    urls = list(device.image_urls or [])
-    for f in files:
-        if f and f.filename:
-            urls.append(await save_upload_file(f, "smart_home"))
-    device.image_urls = urls
+    new_urls, new_atts = await split_and_save_files(files, "smart_home")
+    device.image_urls = list(device.image_urls or []) + new_urls
+    device.attachments = list(device.attachments or []) + new_atts
     db.commit()
     db.refresh(device)
     return _serialize_devices(db, [device])[0]

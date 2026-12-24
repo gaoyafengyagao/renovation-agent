@@ -1,9 +1,18 @@
 from datetime import date, datetime
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+class AttachmentsOutMixin(ORMModel):
+    attachments: list[dict] = Field(default_factory=list)
+
+    @field_validator("attachments", mode="before")
+    @classmethod
+    def _coerce_attachments(cls, v):
+        return v or []
 
 
 # --- Project & Room ---
@@ -109,9 +118,10 @@ class TaskUpdate(BaseModel):
     materials_spec: list | None = None
     construction_notes: str | None = None
     acceptance_checklist: list | None = None
+    attachments: list[dict] | None = None
 
 
-class TaskOut(ORMModel):
+class TaskOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -175,9 +185,10 @@ class ApplianceUpdate(BaseModel):
     price_budget: float | None = None
     price_actual: float | None = None
     acceptance_notes: str | None = None
+    attachments: list[dict] | None = None
 
 
-class ApplianceOut(ORMModel):
+class ApplianceOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -202,7 +213,7 @@ class ApplianceOut(ORMModel):
 
 
 # --- Inspection & Rectification ---
-class InspectionOut(ORMModel):
+class InspectionOut(AttachmentsOutMixin):
     id: int
     project_id: int
     task_id: int | None
@@ -234,9 +245,10 @@ class RectificationUpdate(BaseModel):
     description: str | None = None
     suggestion: str | None = None
     verify_images: list | None = None
+    attachments: list[dict] | None = None
 
 
-class RectificationOut(ORMModel):
+class RectificationOut(AttachmentsOutMixin):
     id: int
     project_id: int
     task_id: int | None
@@ -258,10 +270,11 @@ class RectificationOut(ORMModel):
 class QuickNoteRequest(BaseModel):
     text: str
     image_urls: list[str] = Field(default_factory=list)
+    attachments: list[dict] = Field(default_factory=list)
 
 
 # --- Hidden Work ---
-class HiddenWorkOut(ORMModel):
+class HiddenWorkOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -322,7 +335,7 @@ class PaymentMilestoneOut(ORMModel):
     paid_at: date | None
 
 
-class QuoteAuditOut(ORMModel):
+class QuoteAuditOut(AttachmentsOutMixin):
     id: int
     project_id: int
     title: str
@@ -390,9 +403,10 @@ class DesignDocumentUpdate(BaseModel):
     version: str | None = None
     specs: dict | None = None
     notes: str | None = None
+    attachments: list[dict] | None = None
 
 
-class DesignDocumentOut(ORMModel):
+class DesignDocumentOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -442,9 +456,10 @@ class MaterialPriceUpdate(BaseModel):
     included_in_budget: bool | None = None
     supplier: str | None = None
     notes: str | None = None
+    attachments: list[dict] | None = None
 
 
-class MaterialPriceOut(ORMModel):
+class MaterialPriceOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -478,10 +493,11 @@ class RenovationIdeaUpdate(BaseModel):
     content: str | None = None
     tags: list[str] | None = None
     image_urls: list[str] | None = None
+    attachments: list[dict] | None = None
     status: str | None = None
 
 
-class RenovationIdeaOut(ORMModel):
+class RenovationIdeaOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -512,10 +528,11 @@ class SmartHomePlanUpdate(BaseModel):
     scenes: list[dict] | None = None
     wiring_requirements: list[str] | None = None
     image_urls: list[str] | None = None
+    attachments: list[dict] | None = None
     notes: str | None = None
 
 
-class SmartHomePlanOut(ORMModel):
+class SmartHomePlanOut(AttachmentsOutMixin):
     id: int
     project_id: int
     room_id: int | None
@@ -559,11 +576,12 @@ class SmartHomeDeviceUpdate(BaseModel):
     included_in_budget: bool | None = None
     supplier: str | None = None
     image_urls: list[str] | None = None
+    attachments: list[dict] | None = None
     specs: dict | None = None
     notes: str | None = None
 
 
-class SmartHomeDeviceOut(ORMModel):
+class SmartHomeDeviceOut(AttachmentsOutMixin):
     id: int
     project_id: int
     plan_id: int | None

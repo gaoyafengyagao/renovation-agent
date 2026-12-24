@@ -6,7 +6,7 @@ from ..database import get_db
 from ..models import DesignDocument
 from ..schemas import DesignDocumentOut, DesignDocumentUpdate
 from ..services.auth import require_owner
-from ..services.storage import save_upload_file
+from ..services.storage import save_upload_attachment
 
 router = APIRouter(prefix="/api", tags=["documents"])
 
@@ -29,6 +29,7 @@ async def create_document(
     specs_json: str = Form(default="{}"),
     notes: str = Form(default=""),
     file: UploadFile | None = File(default=None),
+    files: list[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
 ):
     try:
@@ -40,9 +41,22 @@ async def create_document(
 
     file_url = ""
     file_name = ""
-    if file and file.filename:
-        file_name = file.filename
-        file_url = await save_upload_file(file, "documents")
+    attachments: list[dict] = []
+
+    incoming: list[UploadFile] = []
+    if file and ((file.filename or "").strip() or (file.content_type or "").strip()):
+        incoming.append(file)
+    for f in files:
+        if f and ((f.filename or "").strip() or (f.content_type or "").strip()):
+            incoming.append(f)
+
+    for idx, f in enumerate(incoming):
+        meta = await save_upload_attachment(f, "documents")
+        if idx == 0:
+            file_url = meta["url"]
+            file_name = meta["name"]
+        else:
+            attachments.append(meta)
 
     doc = DesignDocument(
         project_id=project_id,
@@ -54,6 +68,7 @@ async def create_document(
         file_name=file_name,
         specs=specs,
         notes=notes,
+        attachments=attachments,
     )
     db.add(doc)
     db.commit()

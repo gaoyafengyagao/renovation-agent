@@ -2,7 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Filter, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Filter } from "lucide-react";
+import { AttachmentChips } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import { api, withBasePath } from "@/lib/api";
 import type { RectificationIssue } from "@/lib/types";
 
@@ -25,7 +27,7 @@ export default function PublicSharePage() {
   const [error, setError] = useState("");
   const [filterRoomId, setFilterRoomId] = useState<string>("");
   const [filterTaskId, setFilterTaskId] = useState<string>("");
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   useEffect(() => {
     if (!params?.token) return;
@@ -163,7 +165,7 @@ export default function PublicSharePage() {
                     <button
                       key={i}
                       type="button"
-                      onClick={() => setPreviewUrl(withBasePath(url))}
+                      onClick={() => setPreviewTarget({ url, name: "问题现场图.jpg" })}
                       className="shrink-0 rounded-xl overflow-hidden border border-cyan-500/30 hover:border-cyan-300"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -178,13 +180,18 @@ export default function PublicSharePage() {
                     <button
                       key={i}
                       type="button"
-                      onClick={() => setPreviewUrl(withBasePath(url))}
+                      onClick={() => setPreviewTarget({ url, name: "整改图.jpg" })}
                       className="shrink-0 rounded-xl overflow-hidden border border-emerald-400/40 hover:border-emerald-300"
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={withBasePath(url)} alt="整改图" className="w-24 h-24 object-cover" />
                     </button>
                   ))}
+                </div>
+              )}
+              {(issue.attachments?.length || 0) > 0 && (
+                <div className="pt-1">
+                  <AttachmentChips attachments={issue.attachments} onPreview={setPreviewTarget} />
                 </div>
               )}
             </div>
@@ -209,25 +216,7 @@ export default function PublicSharePage() {
         </div>
       )}
 
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <div className="relative max-w-4xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setPreviewUrl(null)}
-              className="absolute -top-3 -right-3 p-1.5 rounded-full bg-slate-900 border border-cyan-400/40 text-slate-200 hover:text-white"
-              aria-label="关闭大图"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={previewUrl} alt="现场图放大" className="max-w-full max-h-[85vh] rounded-xl border border-cyan-500/30 object-contain" />
-          </div>
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

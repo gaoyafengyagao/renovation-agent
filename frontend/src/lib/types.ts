@@ -1,3 +1,11 @@
+export interface AttachmentMeta {
+  url: string;
+  name: string;
+  size?: number;
+  ext?: string;
+  content_type?: string;
+}
+
 export interface Project {
   id: number;
   name: string;
@@ -83,6 +91,7 @@ export interface Task {
   acceptance_checklist: ChecklistItem[];
   required_photos: string[];
   requires_hidden_archive: boolean;
+  attachments?: AttachmentMeta[];
 }
 
 export interface TaskDependency {
@@ -119,6 +128,7 @@ export interface ApplianceItem {
   synced_material_id?: number | null;
   synced_material_total?: number | null;
   synced_material_status?: string | null;
+  attachments?: AttachmentMeta[];
 }
 
 export interface Inspection {
@@ -126,6 +136,7 @@ export interface Inspection {
   task_id: number | null;
   room_id: number | null;
   image_urls: string[];
+  attachments?: AttachmentMeta[];
   user_note: string;
   ai_risk_level: "high" | "medium" | "low";
   ai_summary: string;
@@ -151,6 +162,7 @@ export interface RectificationIssue {
   status: "open" | "fixed_pending_verify" | "closed";
   before_images: string[];
   verify_images: string[];
+  attachments?: AttachmentMeta[];
   created_at: string;
   closed_at: string | null;
 }
@@ -164,6 +176,7 @@ export interface HiddenWorkArchive {
   image_url: string;
   notes: string;
   tags: string[];
+  attachments?: AttachmentMeta[];
   created_at: string;
 }
 
@@ -232,6 +245,7 @@ export interface BudgetOverview {
     source_image_url: string;
     audit_summary: string;
     risk_items: { title: string; severity: string; reason: string; negotiation_tip: string }[];
+    attachments?: AttachmentMeta[];
     created_at: string;
   }[];
 }
@@ -269,6 +283,7 @@ export interface DesignDocument {
   file_name: string;
   specs: Record<string, string>;
   notes: string;
+  attachments?: AttachmentMeta[];
   created_at: string;
 }
 
@@ -293,6 +308,7 @@ export interface MaterialPriceItem {
   included_in_budget: boolean;
   supplier: string;
   notes: string;
+  attachments?: AttachmentMeta[];
   created_at: string;
 }
 
@@ -307,6 +323,7 @@ export interface RenovationIdea {
   content: string;
   tags: string[];
   image_urls: string[];
+  attachments?: AttachmentMeta[];
   status: string;
   created_at: string;
 }
@@ -351,6 +368,7 @@ export interface SmartHomePlan {
   scenes: SmartHomeScene[];
   wiring_requirements: string[];
   image_urls: string[];
+  attachments?: AttachmentMeta[];
   notes: string;
   created_at: string;
   synced_material_id?: number | null;
@@ -380,6 +398,7 @@ export interface SmartHomeDevice {
   included_in_budget: boolean;
   supplier: string;
   image_urls: string[];
+  attachments?: AttachmentMeta[];
   specs: Record<string, string>;
   notes: string;
   created_at: string;

@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from urllib.parse import quote
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .database import SessionLocal, get_db, init_db
 from .models import Project, RectificationIssue, ShareLink
-from .routers import appliances, auth, budget, documents, hidden_works, ideas, inspections, materials, notifications, projects, smart_home, tasks
+from .routers import appliances, attachments, auth, budget, documents, hidden_works, ideas, inspections, materials, notifications, projects, smart_home, tasks
 from .services.auth import (
     extract_bearer_or_cookie,
     is_auth_enabled,
@@ -85,6 +86,8 @@ app.add_middleware(
 def serve_uploaded_file(
     file_path: str,
     share_token: str | None = Query(default=None),
+    download: bool = Query(default=False),
+    name: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
     renovation_auth: str | None = Cookie(default=None),
     db: Session = Depends(get_db),
@@ -110,14 +113,37 @@ def serve_uploaded_file(
                         q = q.filter(RectificationIssue.task_id == link.task_id)
                     issues = q.all()
                     for issue in issues:
-                        urls = list(issue.before_images or []) + list(issue.verify_images or [])
+                        att_urls = [a.get("url") for a in (issue.attachments or []) if isinstance(a, dict)]
+                        urls = list(issue.before_images or []) + list(issue.verify_images or []) + att_urls
                         if raw_url in urls:
                             allowed_by_share = True
                             break
             if not allowed_by_share:
                 raise HTTPException(status_code=401, detail="需要家庭访问口令或有效分享链接才能查看文件")
 
-    return FileResponse(resolved)
+    ext = resolved.suffix.lower()
+    headers = {"X-Content-Type-Options": "nosniff"}
+    media_type: str | None = None
+    if ext in (".md", ".markdown"):
+        media_type = "text/markdown; charset=utf-8"
+    elif ext in (".txt", ".log", ".yaml", ".yml"):
+        media_type = "text/plain; charset=utf-8"
+    elif ext == ".json":
+        media_type = "application/json; charset=utf-8"
+    elif ext == ".csv":
+        media_type = "text/csv; charset=utf-8"
+    elif ext in (".html", ".htm"):
+        media_type = "text/html; charset=utf-8"
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob:;"
+    elif ext == ".svg":
+        media_type = "image/svg+xml"
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline';"
+
+    if download:
+        dl_name = (name or resolved.name).strip() or resolved.name
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(dl_name)}"
+
+    return FileResponse(resolved, media_type=media_type, headers=headers)
 
 _auth_deps = [Depends(require_auth)]
 
@@ -133,6 +159,7 @@ app.include_router(documents.router, dependencies=_auth_deps)
 app.include_router(materials.router, dependencies=_auth_deps)
 app.include_router(ideas.router, dependencies=_auth_deps)
 app.include_router(smart_home.router, dependencies=_auth_deps)
+app.include_router(attachments.router, dependencies=_auth_deps)
 app.include_router(notifications.router, dependencies=_auth_deps)
 
 

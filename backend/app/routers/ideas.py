@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import RenovationIdea, Task
 from ..schemas import RenovationIdeaOut, RenovationIdeaUpdate
-from ..services.storage import save_upload_file
+from ..services.storage import split_and_save_files
 
 router = APIRouter(prefix="/api", tags=["ideas"])
 
@@ -38,10 +38,7 @@ async def create_idea(
     files: list[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
 ):
-    saved_urls: list[str] = []
-    for f in files:
-        if f and f.filename:
-            saved_urls.append(await save_upload_file(f, "ideas"))
+    saved_urls, saved_attachments = await split_and_save_files(files, "ideas")
 
     tag_list = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
     idea = RenovationIdea(
@@ -54,6 +51,7 @@ async def create_idea(
         content=content.strip(),
         tags=tag_list,
         image_urls=saved_urls,
+        attachments=saved_attachments,
         status=status.strip() or "决定采用",
     )
     db.add(idea)
@@ -83,11 +81,9 @@ async def add_idea_images(
     idea = db.query(RenovationIdea).filter(RenovationIdea.id == idea_id).first()
     if not idea:
         raise HTTPException(status_code=404, detail="Idea not found")
-    urls = list(idea.image_urls or [])
-    for f in files:
-        if f and f.filename:
-            urls.append(await save_upload_file(f, "ideas"))
-    idea.image_urls = urls
+    new_urls, new_attachments = await split_and_save_files(files, "ideas")
+    idea.image_urls = list(idea.image_urls or []) + new_urls
+    idea.attachments = list(idea.attachments or []) + new_attachments
     db.commit()
     db.refresh(idea)
     return idea

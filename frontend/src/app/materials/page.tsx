@@ -5,6 +5,8 @@ import Link from "next/link";
 import { CheckCircle2, Download, Edit3, Plus, Search, Trash2, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api } from "@/lib/api";
+import { AttachmentChips, EntityAttachmentBar } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import type { MaterialPriceItem, MaterialsResponse, Room } from "@/lib/types";
 
 const CATEGORIES = ["全部", "主材", "辅料", "电器", "全屋智能", "门窗", "定制", "软装", "其它"];
@@ -19,6 +21,7 @@ export default function MaterialsPage() {
   const [searchText, setSearchText] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const [form, setForm] = useState({
     category: "主材",
@@ -348,6 +351,11 @@ export default function MaterialsPage() {
                   <div className="text-xs text-slate-400 mt-0.5">
                     {it.brand_spec || "-"} {it.supplier ? `· ${it.supplier}` : ""}
                   </div>
+                  {(it.attachments?.length || 0) > 0 && (
+                    <div className="mt-1.5">
+                      <AttachmentChips attachments={it.attachments} onPreview={setPreviewTarget} />
+                    </div>
+                  )}
                 </td>
                 <td className="py-3 px-3 text-xs text-slate-300 tabular-nums">
                   ¥{it.unit_price.toLocaleString()}/{it.unit} × {it.quantity}
@@ -430,6 +438,15 @@ export default function MaterialsPage() {
             <div className="text-xs text-slate-400">
               {it.brand_spec || "无规格说明"} {it.supplier ? `· ${it.supplier}` : ""}
             </div>
+            <EntityAttachmentBar
+              entityType="material"
+              entityId={it.id}
+              attachments={it.attachments}
+              canDelete={isOwner}
+              onChanged={loadData}
+              onPreview={setPreviewTarget}
+              notify={notify}
+            />
             <div className="flex items-center justify-between pt-2 border-t border-cyan-500/15 text-xs">
               <div className="text-slate-300 tabular-nums">
                 ¥{it.unit_price}/{it.unit} × {it.quantity}
@@ -651,6 +668,21 @@ export default function MaterialsPage() {
               />
             </div>
 
+            {editingId !== null && (
+              <div className="pt-1 border-t border-cyan-500/15 space-y-1.5">
+                <div className="text-xs text-slate-300">报价单 / 说明附件（支持粘贴图片、PDF、MD、HTML）</div>
+                <EntityAttachmentBar
+                  entityType="material"
+                  entityId={editingId}
+                  attachments={data?.items.find((x) => x.id === editingId)?.attachments}
+                  canDelete={isOwner}
+                  onChanged={loadData}
+                  onPreview={setPreviewTarget}
+                  notify={notify}
+                />
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-slate-400">
                 取消
@@ -662,6 +694,7 @@ export default function MaterialsPage() {
           </form>
         </div>
       )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

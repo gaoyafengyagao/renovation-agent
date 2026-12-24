@@ -72,6 +72,7 @@ class Task(Base):
     acceptance_checklist: Mapped[list] = mapped_column(JSON, default=list)
     required_photos: Mapped[list] = mapped_column(JSON, default=list)
     requires_hidden_archive: Mapped[bool] = mapped_column(Boolean, default=False)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
 
     project: Mapped["Project"] = relationship(back_populates="tasks")
 
@@ -108,6 +109,7 @@ class ApplianceItem(Base):
     price_actual: Mapped[float] = mapped_column(Float, default=0.0)
     acceptance_notes: Mapped[str] = mapped_column(Text, default="")
     dimension_check_result: Mapped[dict] = mapped_column(JSON, default=dict)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class Inspection(Base):
@@ -118,6 +120,7 @@ class Inspection(Base):
     task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
     room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id", ondelete="SET NULL"), nullable=True)
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     user_note: Mapped[str] = mapped_column(Text, default="")
     ai_risk_level: Mapped[str] = mapped_column(String(16), default="medium")
     ai_summary: Mapped[str] = mapped_column(Text, default="")
@@ -141,6 +144,7 @@ class RectificationIssue(Base):
     status: Mapped[str] = mapped_column(String(32), default="open", index=True)
     before_images: Mapped[list] = mapped_column(JSON, default=list)
     verify_images: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -158,6 +162,7 @@ class HiddenWorkArchive(Base):
     image_url: Mapped[str] = mapped_column(String(255), nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -198,6 +203,7 @@ class QuoteAudit(Base):
     raw_text: Mapped[str] = mapped_column(Text, default="")
     audit_summary: Mapped[str] = mapped_column(Text, default="")
     risk_items: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -253,6 +259,7 @@ class DesignDocument(Base):
     file_name: Mapped[str] = mapped_column(String(255), default="")
     specs: Mapped[dict] = mapped_column(JSON, default=dict)
     notes: Mapped[str] = mapped_column(Text, default="")
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -279,6 +286,7 @@ class MaterialPriceItem(Base):
     included_in_budget: Mapped[bool] = mapped_column(Boolean, default=True)
     supplier: Mapped[str] = mapped_column(String(120), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -295,6 +303,7 @@ class RenovationIdea(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[list] = mapped_column(JSON, default=list)
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(24), default="决定采用", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -318,6 +327,7 @@ class SmartHomePlan(Base):
     scenes: Mapped[list] = mapped_column(JSON, default=list)
     wiring_requirements: Mapped[list] = mapped_column(JSON, default=list)
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -348,6 +358,7 @@ class SmartHomeDevice(Base):
     included_in_budget: Mapped[bool] = mapped_column(Boolean, default=True)
     supplier: Mapped[str] = mapped_column(String(120), default="")
     image_urls: Mapped[list] = mapped_column(JSON, default=list)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)
     specs: Mapped[dict] = mapped_column(JSON, default=dict)
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

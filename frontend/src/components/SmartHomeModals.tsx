@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { Plus, Trash2, Upload, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
+import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
+import type { PreviewTarget } from "@/components/AttachmentPreviewModal";
 import { withBasePath } from "@/lib/api";
-import type { Room, SmartHomeScene, Task } from "@/lib/types";
+import type { AttachmentMeta, Room, SmartHomeScene, Task } from "@/lib/types";
 
 export const SMART_ECOSYSTEMS = [
   "米家 / 小米",
@@ -141,11 +143,15 @@ interface PlanModalProps {
   tasks: Task[];
   existingImages: string[];
   setExistingImages: React.Dispatch<React.SetStateAction<string[]>>;
+  existingAttachments: AttachmentMeta[];
+  setExistingAttachments: React.Dispatch<React.SetStateAction<AttachmentMeta[]>>;
   files: File[];
   setFiles: React.Dispatch<React.SetStateAction<File[]>>;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (e: React.FormEvent) => void;
+  onPreview: (target: PreviewTarget) => void;
+  onPasted?: (count: number) => void;
 }
 
 export function SmartHomePlanModal({
@@ -157,11 +163,15 @@ export function SmartHomePlanModal({
   tasks,
   existingImages,
   setExistingImages,
+  existingAttachments,
+  setExistingAttachments,
   files,
   setFiles,
   submitting,
   onClose,
   onSubmit,
+  onPreview,
+  onPasted,
 }: PlanModalProps) {
   const [reqInput, setReqInput] = useState("");
   const [sceneDraft, setSceneDraft] = useState<SmartHomeScene>({ name: "", trigger: "", action: "" });
@@ -515,36 +525,37 @@ export function SmartHomePlanModal({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#070d1d]/85 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-            <Upload className="w-4 h-4 text-cyan-400" />
-            <span>
-              {files.length > 0
-                ? `已选 ${files.length} 张设计图/点位图`
-                : editingId !== null
-                ? "追加智能点位图/拓扑图"
-                : "上传智能点位图/拓扑图（可选）"}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => setFiles(Array.from(e.target.files || []))}
+        {editingId !== null && existingAttachments.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs text-slate-300">已存附件文档（点击 × 可移除）</div>
+            <AttachmentChips
+              attachments={existingAttachments}
+              onPreview={onPreview}
+              onRemove={(url) => setExistingAttachments((prev) => prev.filter((a) => a.url !== url))}
             />
-          </label>
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="px-4 py-1.5 text-slate-400 hover:text-slate-200">
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2 rounded-xl sci-btn-primary text-xs disabled:opacity-50"
-            >
-              {submitting ? "保存中..." : editingId !== null ? "保存方案修改" : "保存智能方案"}
-            </button>
           </div>
+        )}
+
+        <AttachmentDropzone
+          files={files}
+          onChange={setFiles}
+          enableWindowPaste={open}
+          onPasted={onPasted}
+          title={editingId !== null ? "追加设计图纸、截图或附件（支持 Ctrl+V 直接粘贴图片）" : "上传智能点位图、PDF方案、MD/HTML 文档（支持 Ctrl+V 粘贴）"}
+          hint="图片自动归入方案图库，PDF / MD / HTML / Office / CAD 文件将归入附件资料"
+        />
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onClose} className="px-4 py-1.5 text-slate-400 hover:text-slate-200">
+            取消
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-5 py-2 rounded-xl sci-btn-primary text-xs disabled:opacity-50"
+          >
+            {submitting ? "保存中..." : editingId !== null ? "保存方案修改" : "保存智能方案"}
+          </button>
         </div>
       </form>
     </div>
@@ -561,11 +572,15 @@ interface DeviceModalProps {
   plans: { id: number; title: string }[];
   existingImages: string[];
   setExistingImages: React.Dispatch<React.SetStateAction<string[]>>;
+  existingAttachments: AttachmentMeta[];
+  setExistingAttachments: React.Dispatch<React.SetStateAction<AttachmentMeta[]>>;
   files: File[];
   setFiles: React.Dispatch<React.SetStateAction<File[]>>;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (e: React.FormEvent) => void;
+  onPreview: (target: PreviewTarget) => void;
+  onPasted?: (count: number) => void;
 }
 
 export function SmartHomeDeviceModal({
@@ -578,11 +593,15 @@ export function SmartHomeDeviceModal({
   plans,
   existingImages,
   setExistingImages,
+  existingAttachments,
+  setExistingAttachments,
   files,
   setFiles,
   submitting,
   onClose,
   onSubmit,
+  onPreview,
+  onPasted,
 }: DeviceModalProps) {
   if (!open) return null;
 
@@ -900,36 +919,37 @@ export function SmartHomeDeviceModal({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#070d1d]/85 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-            <Upload className="w-4 h-4 text-cyan-400" />
-            <span>
-              {files.length > 0
-                ? `已选 ${files.length} 张设备图`
-                : editingId !== null
-                ? "追加设备产品图/接线图"
-                : "上传设备产品图/尺寸图（可选）"}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => setFiles(Array.from(e.target.files || []))}
+        {editingId !== null && existingAttachments.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs text-slate-300">已存设备附件（点击 × 可移除）</div>
+            <AttachmentChips
+              attachments={existingAttachments}
+              onPreview={onPreview}
+              onRemove={(url) => setExistingAttachments((prev) => prev.filter((a) => a.url !== url))}
             />
-          </label>
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="px-4 py-1.5 text-slate-400 hover:text-slate-200">
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2 rounded-xl sci-btn-primary text-xs disabled:opacity-50"
-            >
-              {submitting ? "保存中..." : editingId !== null ? "保存并同步费用" : "保存设备并同步费用"}
-            </button>
           </div>
+        )}
+
+        <AttachmentDropzone
+          files={files}
+          onChange={setFiles}
+          enableWindowPaste={open}
+          onPasted={onPasted}
+          title={editingId !== null ? "追加设备图片或说明书附件（支持 Ctrl+V 直接粘贴截图）" : "上传设备产品图、尺寸图或 PDF/MD/HTML 说明书（支持 Ctrl+V 粘贴）"}
+          hint="支持截图直接粘贴、拖拽或选择文件；非图片文件自动归为设备附件"
+        />
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onClose} className="px-4 py-1.5 text-slate-400 hover:text-slate-200">
+            取消
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-5 py-2 rounded-xl sci-btn-primary text-xs disabled:opacity-50"
+          >
+            {submitting ? "保存中..." : editingId !== null ? "保存并同步费用" : "保存设备并同步费用"}
+          </button>
         </div>
       </form>
     </div>

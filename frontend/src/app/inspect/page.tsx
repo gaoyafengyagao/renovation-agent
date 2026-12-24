@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Camera, CheckCircle2, Copy, Eye, Share2, Upload, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, Eye, Share2, Upload } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import { ACCEPTED_UPLOAD_ATTR, api, compressImageIfNeeded, extractClipboardFiles, isImageFile, withBasePath } from "@/lib/api";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { Inspection, RectificationIssue, Room, ShareLink, Task } from "@/lib/types";
 
@@ -29,7 +31,7 @@ export default function InspectPage() {
   const [shareRoomId, setShareRoomId] = useState<string>("");
   const [shareTaskId, setShareTaskId] = useState<string>("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
 
   const draftKey = activeProject ? `reno_draft_inspect_${activeProject.id}` : "";
@@ -97,8 +99,8 @@ export default function InspectPage() {
       form.append("user_note", userNote);
       form.append("auto_create_issues", "true");
       for (const f of files) {
-        const compressed = await compressImageIfNeeded(f);
-        form.append("files", compressed);
+        const processed = isImageFile(f) ? await compressImageIfNeeded(f) : f;
+        form.append("files", processed);
       }
       const res = await api.upload<{ inspection: Inspection; provider_used: string; fallback_reason?: string }>(
         `/api/projects/${activeProject.id}/inspections/analyze`,
@@ -120,21 +122,22 @@ export default function InspectPage() {
 
   const handleVerifyUpload = async (
     issueId: number,
-    fileList: FileList | null,
+    fileList: FileList | File[] | null,
     targetStatus: "fixed_pending_verify" | "closed"
   ) => {
-    if (!fileList || fileList.length === 0) return;
+    const arr = fileList ? Array.from(fileList) : [];
+    if (arr.length === 0) return;
     try {
       const form = new FormData();
       form.append("status", targetStatus);
-      for (const f of Array.from(fileList)) {
-        form.append("files", await compressImageIfNeeded(f));
+      for (const f of arr) {
+        form.append("files", isImageFile(f) ? await compressImageIfNeeded(f) : f);
       }
       await api.upload(`/api/rectifications/${issueId}/verify`, form);
       await loadData();
-      notify(targetStatus === "closed" ? "已上传复检照并销项" : "已上传整改图，等待复检", "success");
+      notify(targetStatus === "closed" ? "已上传复检文件并销项" : "已上传整改图/附件，等待复检", "success");
     } catch (err) {
-      notify(err instanceof Error ? err.message : "上传复检照片失败", "error");
+      notify(err instanceof Error ? err.message : "上传复检文件失败", "error");
     }
   };
 
@@ -246,22 +249,17 @@ export default function InspectPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">拍摄或选择施工现场照片（支持多张）</label>
-              <label className="flex flex-col items-center justify-center border-2 border-dashed border-cyan-500/35 rounded-2xl p-5 cursor-pointer hover:border-cyan-400 hover:bg-cyan-500/5 bg-[#060b19]/70 transition">
-                <Camera className="w-7 h-7 text-cyan-400 mb-1.5" />
-                <span className="text-sm font-medium text-slate-200">点击调用相机拍照或从相册上传</span>
-                <span className="text-xs text-slate-400 mt-0.5">
-                  {files.length > 0 ? `已选择 ${files.length} 张图片（上传前自动压缩省流量）` : "支持 JPG/PNG/WebP"}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => setFiles(Array.from(e.target.files || []))}
-                />
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                拍摄、上传或 Ctrl+V 粘贴施工现场图 / 巡检附件（支持多文件）
               </label>
+              <AttachmentDropzone
+                files={files}
+                onChange={setFiles}
+                enableWindowPaste={tab === "analyze"}
+                onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个图片/附件`, "success")}
+                title="点击选择/拍照、拖拽或直接 Ctrl+V 粘贴施工现场截图与附件"
+                hint="支持 JPG/PNG/WebP/SVG 及 PDF、MD、HTML 等巡检参考资料"
+              />
             </div>
 
             <div>
@@ -364,9 +362,19 @@ export default function InspectPage() {
                 {ins.image_urls?.length > 0 && (
                   <div className="flex gap-2 overflow-x-auto py-1">
                     {ins.image_urls.map((url, i) => (
-                      <img key={i} src={withBasePath(url)} alt="现场图" className="w-24 h-24 object-cover rounded-xl border border-cyan-500/25 shrink-0" />
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => setPreviewTarget({ url, name: `巡检图-${i + 1}` })}
+                        className="shrink-0 rounded-xl overflow-hidden border border-cyan-500/25"
+                      >
+                        <img src={withBasePath(url)} alt="现场图" className="w-24 h-24 object-cover" />
+                      </button>
                     ))}
                   </div>
+                )}
+                {ins.attachments && ins.attachments.length > 0 && (
+                  <AttachmentChips attachments={ins.attachments} onPreview={setPreviewTarget} />
                 )}
               </div>
             ))}
@@ -442,7 +450,18 @@ export default function InspectPage() {
               </div>
             ) : (
               openIssues.map((issue) => (
-                <div key={issue.id} className="sci-panel rounded-2xl p-4 space-y-3">
+                <div
+                  key={issue.id}
+                  tabIndex={0}
+                  onPaste={(e) => {
+                    const pasted = extractClipboardFiles(e.clipboardData);
+                    if (pasted.length > 0) {
+                      e.preventDefault();
+                      handleVerifyUpload(issue.id, pasted, "fixed_pending_verify");
+                    }
+                  }}
+                  className="sci-panel rounded-2xl p-4 space-y-3 outline-none focus:border-cyan-400/60"
+                >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -467,12 +486,15 @@ export default function InspectPage() {
                       <div className="font-semibold text-slate-100 text-sm">{issue.title}</div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/35 hover:bg-amber-500/25 text-amber-200 text-xs font-medium cursor-pointer">
+                      <label
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/35 hover:bg-amber-500/25 text-amber-200 text-xs font-medium cursor-pointer"
+                        title="点击选择或点卡片后 Ctrl+V 粘贴整改图/附件"
+                      >
                         <Upload className="w-3.5 h-3.5" />
-                        先传整改图
+                        先传整改图/附件
                         <input
                           type="file"
-                          accept="image/*"
+                          accept={ACCEPTED_UPLOAD_ATTR}
                           multiple
                           className="hidden"
                           onChange={(e) => handleVerifyUpload(issue.id, e.target.files, "fixed_pending_verify")}
@@ -483,7 +505,7 @@ export default function InspectPage() {
                         拍照复检销项
                         <input
                           type="file"
-                          accept="image/*"
+                          accept={ACCEPTED_UPLOAD_ATTR}
                           multiple
                           className="hidden"
                           onChange={(e) => handleVerifyUpload(issue.id, e.target.files, "closed")}
@@ -513,7 +535,7 @@ export default function InspectPage() {
                               <button
                                 key={idx}
                                 type="button"
-                                onClick={() => setPreviewUrl(url)}
+                                onClick={() => setPreviewTarget({ url, name: `${issue.title}-整改前${idx + 1}` })}
                                 className="relative group shrink-0 rounded-lg overflow-hidden border border-rose-400/30"
                               >
                                 <img src={withBasePath(url)} alt="整改前" className="w-20 h-16 object-cover" />
@@ -533,7 +555,7 @@ export default function InspectPage() {
                               <button
                                 key={idx}
                                 type="button"
-                                onClick={() => setPreviewUrl(url)}
+                                onClick={() => setPreviewTarget({ url, name: `${issue.title}-复检${idx + 1}` })}
                                 className="relative group shrink-0 rounded-lg overflow-hidden border border-emerald-400/30"
                               >
                                 <img src={withBasePath(url)} alt="复检图" className="w-20 h-16 object-cover" />
@@ -546,6 +568,9 @@ export default function InspectPage() {
                         </div>
                       )}
                     </div>
+                  )}
+                  {issue.attachments && issue.attachments.length > 0 && (
+                    <AttachmentChips attachments={issue.attachments} onPreview={setPreviewTarget} />
                   )}
                 </div>
               ))
@@ -575,7 +600,7 @@ export default function InspectPage() {
                             <button
                               key={i}
                               type="button"
-                              onClick={() => setPreviewUrl(url)}
+                              onClick={() => setPreviewTarget({ url, name: `${issue.title}-整改前${i + 1}` })}
                               className="rounded-lg overflow-hidden border border-rose-400/30"
                             >
                               <img src={withBasePath(url)} alt="整改前" className="w-14 h-12 object-cover" />
@@ -590,7 +615,7 @@ export default function InspectPage() {
                             <button
                               key={i}
                               type="button"
-                              onClick={() => setPreviewUrl(url)}
+                              onClick={() => setPreviewTarget({ url, name: `${issue.title}-复检${i + 1}` })}
                               className="rounded-lg overflow-hidden border border-emerald-400/30"
                             >
                               <img src={withBasePath(url)} alt="复检后" className="w-14 h-12 object-cover" />
@@ -600,6 +625,9 @@ export default function InspectPage() {
                       )}
                     </div>
                   )}
+                  {issue.attachments && issue.attachments.length > 0 && (
+                    <AttachmentChips attachments={issue.attachments} onPreview={setPreviewTarget} />
+                  )}
                 </div>
               ))}
             </div>
@@ -607,26 +635,7 @@ export default function InspectPage() {
         </div>
       )}
 
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-slate-800/80 text-cyan-200 hover:bg-slate-700"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={withBasePath(previewUrl)}
-            alt="巡检整改大图"
-            className="max-w-full max-h-[90vh] object-contain rounded-xl border border-cyan-500/30 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

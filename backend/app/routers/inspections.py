@@ -24,7 +24,7 @@ from ..schemas import (
 from ..services.ai_adapter import analyze_inspection_images, parse_quick_note
 from ..services.dag_engine import evaluate_alerts_and_milestones
 from ..services.knowledge_base import retrieve_relevant_knowledge
-from ..services.storage import resolve_upload_path, save_upload_file
+from ..services.storage import extract_text_preview_from_file, resolve_upload_path, split_and_save_files
 
 router = APIRouter(prefix="/api", tags=["inspections"])
 
@@ -57,17 +57,26 @@ async def analyze_site_inspection(
     room = db.query(Room).filter(Room.id == room_id).first() if room_id else None
     task = db.query(Task).filter(Task.id == task_id).first() if task_id else None
 
-    saved_urls: list[str] = []
+    saved_urls, saved_attachments = await split_and_save_files(files, "inspections")
     image_paths = []
-    for f in files:
-        if f.filename:
-            url = await save_upload_file(f, "inspections")
-            saved_urls.append(url)
-            p = resolve_upload_path(url)
-            if p:
-                image_paths.append(p)
+    for url in saved_urls:
+        p = resolve_upload_path(url)
+        if p:
+            image_paths.append(p)
 
-    kb_query = f"{task.stage if task else ''} {task.title if task else ''} {user_note}"
+    attachment_texts: list[str] = []
+    for att in saved_attachments:
+        p = resolve_upload_path(att["url"])
+        if p:
+            txt = extract_text_preview_from_file(p, max_chars=3000)
+            if txt:
+                attachment_texts.append(f"[附件 {att['name']}]\n{txt}")
+
+    effective_note = user_note
+    if attachment_texts:
+        effective_note = f"{user_note}\n\n" + "\n\n".join(attachment_texts) if user_note else "\n\n".join(attachment_texts)
+
+    kb_query = f"{task.stage if task else ''} {task.title if task else ''} {effective_note}"
     kb_docs = retrieve_relevant_knowledge(db, project_id, kb_query, top_k=2)
     snippets = [f"【{d.title}】\n{d.content}" for d in kb_docs]
 
@@ -76,7 +85,7 @@ async def analyze_site_inspection(
         room.name if room else "",
         task.title if task else "",
         task.stage if task else "",
-        user_note,
+        effective_note,
         snippets,
         image_paths,
         db=db,
@@ -88,6 +97,7 @@ async def analyze_site_inspection(
         task_id=task.id if task else None,
         room_id=room.id if room else None,
         image_urls=saved_urls,
+        attachments=saved_attachments,
         user_note=user_note,
         ai_risk_level=ai_result.get("risk_level", "medium"),
         ai_summary=ai_result.get("summary", ""),
@@ -113,6 +123,7 @@ async def analyze_site_inspection(
                     suggestion=finding.get("suggestion", ""),
                     status="open",
                     before_images=saved_urls,
+                    attachments=saved_attachments,
                 )
                 db.add(issue)
                 created_issues.append(issue)
@@ -140,11 +151,8 @@ async def upload_quick_note_photos(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    saved_urls: list[str] = []
-    for f in files:
-        if f and f.filename:
-            saved_urls.append(await save_upload_file(f, "quick_notes"))
-    return {"image_urls": saved_urls}
+    saved_urls, saved_attachments = await split_and_save_files(files, "quick_notes")
+    return {"image_urls": saved_urls, "attachments": saved_attachments}
 
 
 @router.post("/projects/{project_id}/quick-note", response_model=dict)
@@ -165,13 +173,15 @@ def quick_note_parse_or_commit(
         {"id": t.id, "stage": t.stage, "title": t.title}
         for t in db.query(Task).filter(Task.project_id == project_id).order_by(Task.order_index.asc()).all()
     ]
-    note_text = payload.text.strip() or ("现场随手拍记录" if payload.image_urls else "")
+    note_text = payload.text.strip() or ("现场随手拍/附件记录" if (payload.image_urls or payload.attachments) else "")
     parsed = parse_quick_note(project.ai_config, note_text, rooms, tasks, db=db, project_id=project_id)
 
     committed_record = None
     if commit:
         action = parsed.get("action_type", "task_note")
         photo_note = f"（附随手拍 {len(payload.image_urls)} 张）" if payload.image_urls else ""
+        att_note = f"（附文件 {len(payload.attachments)} 个）" if payload.attachments else ""
+        extra_note = f"{photo_note}{att_note}"
         resolved_target = target
         if resolved_target == "auto":
             if action == "expense":
@@ -200,7 +210,8 @@ def quick_note_parse_or_commit(
                 paid_amount=amount,
                 status="已结清" if amount > 0 else "已定未付",
                 included_in_budget=True,
-                notes=f"{parsed.get('description') or note_text}{photo_note}",
+                notes=f"{parsed.get('description') or note_text}{extra_note}",
+                attachments=payload.attachments,
             )
             db.add(mat)
             db.commit()
@@ -217,7 +228,7 @@ def quick_note_parse_or_commit(
                 budget_amount=amount,
                 contract_amount=amount,
                 paid_amount=amount,
-                notes=f"{parsed.get('description') or note_text}{photo_note}",
+                notes=f"{parsed.get('description') or note_text}{extra_note}",
             )
             db.add(b)
             db.commit()
@@ -233,6 +244,7 @@ def quick_note_parse_or_commit(
                 source="速记灵感",
                 content=parsed.get("description") or note_text,
                 image_urls=payload.image_urls,
+                attachments=payload.attachments,
                 status="决定采用",
             )
             db.add(idea)
@@ -249,6 +261,7 @@ def quick_note_parse_or_commit(
                 description=parsed.get("description") or note_text,
                 suggestion="现场速记转入待办，请跟进确认。",
                 before_images=payload.image_urls,
+                attachments=payload.attachments,
                 status="open",
             )
             db.add(issue)
@@ -257,7 +270,12 @@ def quick_note_parse_or_commit(
             evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
             committed_record = {"type": "rectification_issue", "id": issue.id}
 
-    return {"parsed": parsed, "committed": committed_record, "image_urls": payload.image_urls}
+    return {
+        "parsed": parsed,
+        "committed": committed_record,
+        "image_urls": payload.image_urls,
+        "attachments": payload.attachments,
+    }
 
 
 @router.get("/projects/{project_id}/rectifications", response_model=list[RectificationOut])
@@ -297,12 +315,9 @@ async def verify_and_close_rectification(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
-    verify_urls = list(issue.verify_images or [])
-    for f in files:
-        if f.filename:
-            verify_urls.append(await save_upload_file(f, "verify"))
-
-    issue.verify_images = verify_urls
+    new_imgs, new_atts = await split_and_save_files(files, "verify")
+    issue.verify_images = list(issue.verify_images or []) + new_imgs
+    issue.attachments = list(issue.attachments or []) + new_atts
     issue.status = status
     if status == "closed":
         issue.closed_at = datetime.now(timezone.utc).replace(tzinfo=None)

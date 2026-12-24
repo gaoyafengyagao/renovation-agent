@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Edit3, Eye, Lightbulb, Plus, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { CheckCircle2, Edit3, Eye, Lightbulb, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
-import type { RenovationIdea, Room, Task } from "@/lib/types";
+import type { AttachmentMeta, RenovationIdea, Room, Task } from "@/lib/types";
 
 const CATEGORIES = ["全部", "收纳巧思", "水电/智能", "颜值细节", "省钱避坑", "施工工艺", "家具家电"];
 const STATUS_LIST = ["决定采用", "待评估", "已交底落地", "暂不采用"];
@@ -22,9 +24,10 @@ export default function IdeasPage() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [existingImages, setExistingImages] = useState<string[]>([]);
+  const [existingAttachments, setExistingAttachments] = useState<AttachmentMeta[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [actionMsg, setActionMsg] = useState("");
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const [form, setForm] = useState({
     title: "",
@@ -74,6 +77,7 @@ export default function IdeasPage() {
   const resetForm = () => {
     setEditingId(null);
     setExistingImages([]);
+    setExistingAttachments([]);
     setFiles([]);
     setForm({
       title: "",
@@ -119,6 +123,7 @@ export default function IdeasPage() {
   const handleOpenEdit = (idea: RenovationIdea) => {
     setEditingId(idea.id);
     setExistingImages(idea.image_urls || []);
+    setExistingAttachments(idea.attachments || []);
     setFiles([]);
     setForm({
       title: idea.title,
@@ -154,11 +159,12 @@ export default function IdeasPage() {
           tags: tagList,
           content: form.content.trim(),
           image_urls: existingImages,
+          attachments: existingAttachments,
         });
         if (files.length > 0) {
           const imgFd = new FormData();
           for (const f of files) {
-            imgFd.append("files", await compressImageIfNeeded(f, 1800));
+            imgFd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 1800) : f);
           }
           await api.upload(`/api/ideas/${editingId}/images`, imgFd);
         }
@@ -173,7 +179,7 @@ export default function IdeasPage() {
         fd.append("tags", form.tags);
         fd.append("content", form.content);
         for (const f of files) {
-          fd.append("files", await compressImageIfNeeded(f, 1800));
+          fd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 1800) : f);
         }
         await api.upload(`/api/projects/${activeProject.id}/ideas`, fd);
         if (ideaDraftKey) clearDraft(ideaDraftKey);
@@ -470,31 +476,32 @@ export default function IdeasPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-            <input
-              placeholder="标签（逗号分隔，如：灯带,鞋柜,收纳）"
-              value={form.tags}
-              onChange={(e) => setForm({ ...form, tags: e.target.value })}
-              className="border rounded-lg px-3 py-2 text-xs"
-            />
-            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#070d1d]/85 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-              <Upload className="w-4 h-4 text-cyan-400" />
-              <span>
-                {files.length > 0
-                  ? `已选 ${files.length} 张新参考图`
-                  : editingId !== null
-                  ? "追加参考截图/现场图（可选）"
-                  : "上传参考截图/现场图（可选）"}
-              </span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                className="hidden"
-                onChange={(e) => setFiles(Array.from(e.target.files || []))}
+          {editingId !== null && existingAttachments.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs text-slate-300">已存附件（点击 × 可移除）</div>
+              <AttachmentChips
+                attachments={existingAttachments}
+                onPreview={setPreviewTarget}
+                onRemove={(url) => setExistingAttachments((prev) => prev.filter((a) => a.url !== url))}
               />
-            </label>
-          </div>
+            </div>
+          )}
+
+          <input
+            placeholder="标签（逗号分隔，如：灯带,鞋柜,收纳）"
+            value={form.tags}
+            onChange={(e) => setForm({ ...form, tags: e.target.value })}
+            className="w-full border rounded-lg px-3 py-2 text-xs"
+          />
+
+          <AttachmentDropzone
+            files={files}
+            onChange={setFiles}
+            enableWindowPaste={showForm}
+            onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个图片/附件`, "success")}
+            title={editingId !== null ? "追加参考图或附件文档（支持直接 Ctrl+V 粘贴截图）" : "上传参考截图或 PDF/MD/HTML 攻略附件（支持 Ctrl+V 粘贴）"}
+            hint="截图直接粘贴即可入库；非图片文件将自动归为附件"
+          />
 
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" onClick={() => setShowForm(false)} className="px-4 py-1.5 text-slate-400 hover:text-slate-200">
@@ -588,7 +595,7 @@ export default function IdeasPage() {
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => setPreviewUrl(url)}
+                          onClick={() => setPreviewTarget({ url, name: `${idea.title}-图${idx + 1}` })}
                           className="relative group shrink-0 rounded-xl overflow-hidden border border-slate-700"
                         >
                           <img src={withBasePath(url)} alt="巧思参考图" className="w-24 h-20 object-cover" />
@@ -598,6 +605,10 @@ export default function IdeasPage() {
                         </button>
                       ))}
                     </div>
+                  )}
+
+                  {idea.attachments && idea.attachments.length > 0 && (
+                    <AttachmentChips attachments={idea.attachments} onPreview={setPreviewTarget} />
                   )}
                 </div>
 
@@ -632,26 +643,7 @@ export default function IdeasPage() {
         </div>
       )}
 
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={withBasePath(previewUrl)}
-            alt="巧思放大图"
-            className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

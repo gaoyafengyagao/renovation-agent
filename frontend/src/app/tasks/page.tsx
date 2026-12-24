@@ -2,8 +2,10 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CalendarRange, Camera, Check, ChevronDown, ChevronUp, FileText, GitBranch, Lightbulb, Plus, Sparkles, X } from "lucide-react";
+import { AlertTriangle, CalendarRange, Camera, Check, ChevronDown, ChevronUp, FileText, GitBranch, Lightbulb, Plus, Sparkles } from "lucide-react";
 import { useProject } from "@/components/AppShell";
+import { AttachmentChips, EntityAttachmentBar } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import { api, withBasePath } from "@/lib/api";
 import type { DesignDocument, RectificationIssue, RenovationIdea, Room, Task, TaskDependency } from "@/lib/types";
 
@@ -53,14 +55,14 @@ function fmtShortDate(ms: number): string {
 }
 
 export default function TasksPage() {
-  const { activeProject, notify } = useProject();
+  const { activeProject, isOwner, notify } = useProject();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [deps, setDeps] = useState<TaskDependency[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [issues, setIssues] = useState<RectificationIssue[]>([]);
   const [ideas, setIdeas] = useState<RenovationIdea[]>([]);
   const [docs, setDocs] = useState<DesignDocument[]>([]);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [viewMode, setViewMode] = useState<"stage" | "room" | "gantt">("stage");
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -349,7 +351,7 @@ export default function TasksPage() {
                               <button
                                 key={i}
                                 type="button"
-                                onClick={() => setPreviewUrl(withBasePath(img))}
+                                onClick={() => setPreviewTarget({ url: img, name: `${idea.title}-${i + 1}` })}
                                 className="group relative rounded-lg overflow-hidden border border-cyan-500/30 hover:border-cyan-300"
                               >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -360,6 +362,11 @@ export default function TasksPage() {
                                 />
                               </button>
                             ))}
+                          </div>
+                        )}
+                        {(idea.attachments?.length || 0) > 0 && (
+                          <div className="pt-1">
+                            <AttachmentChips attachments={idea.attachments} onPreview={setPreviewTarget} />
                           </div>
                         )}
                       </div>
@@ -382,12 +389,12 @@ export default function TasksPage() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {roomDocs.map((d) => {
-                      const isImg = /\.(jpg|jpeg|png|webp|gif)$/i.test(d.file_url || "");
+                      const isImg = /\.(jpg|jpeg|png|webp|gif|svg|bmp)$/i.test(d.file_url || "");
                       return isImg ? (
                         <button
                           key={d.id}
                           type="button"
-                          onClick={() => setPreviewUrl(withBasePath(d.file_url))}
+                          onClick={() => setPreviewTarget({ url: d.file_url, name: d.file_name || d.title })}
                           className="flex items-center gap-2 rounded-lg bg-[#050b18]/80 border border-slate-700 px-2 py-1.5 hover:border-indigo-400 text-left"
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -402,16 +409,15 @@ export default function TasksPage() {
                           </div>
                         </button>
                       ) : (
-                        <a
+                        <button
                           key={d.id}
-                          href={withBasePath(d.file_url)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-2 rounded-lg bg-[#050b18]/80 border border-slate-700 px-2.5 py-1.5 hover:border-indigo-400 text-[11px] text-slate-200"
+                          type="button"
+                          onClick={() => setPreviewTarget({ url: d.file_url, name: d.file_name || d.title })}
+                          className="flex items-center gap-2 rounded-lg bg-[#050b18]/80 border border-slate-700 px-2.5 py-1.5 hover:border-indigo-400 text-[11px] text-slate-200 text-left"
                         >
                           <FileText className="w-3.5 h-3.5 text-indigo-300" />
                           <span>{d.title} ({d.version})</span>
-                        </a>
+                        </button>
                       );
                     })}
                   </div>
@@ -445,6 +451,20 @@ export default function TasksPage() {
                   </div>
                 </div>
               )}
+
+              {/* Task Attachments */}
+              <div className="rounded-xl p-3 sci-subcard border border-cyan-500/20 space-y-1.5">
+                <div className="text-xs font-semibold text-cyan-300">工序附件（支持 Ctrl+V 粘贴图片 / 上传 PDF、MD、HTML）</div>
+                <EntityAttachmentBar
+                  entityType="task"
+                  entityId={t.id}
+                  attachments={t.attachments}
+                  canDelete={isOwner}
+                  onChanged={loadData}
+                  onPreview={setPreviewTarget}
+                  notify={notify}
+                />
+              </div>
 
               {/* Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-cyan-500/15">
@@ -703,26 +723,7 @@ export default function TasksPage() {
         );
       })()}
 
-      {/* Image Lightbox */}
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <div className="relative max-w-4xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setPreviewUrl(null)}
-              className="absolute -top-3 -right-3 p-1.5 rounded-full bg-slate-900 border border-cyan-400/40 text-slate-200 hover:text-white shadow-lg"
-              aria-label="关闭大图"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={previewUrl} alt="参考图大图" className="max-w-full max-h-[85vh] rounded-xl border border-cyan-500/30 object-contain" />
-          </div>
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

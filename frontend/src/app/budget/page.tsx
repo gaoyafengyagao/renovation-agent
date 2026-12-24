@@ -2,9 +2,11 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertOctagon, ArrowRight, ArrowRightLeft, CheckCircle2, FileSearch, Info, Lock, Plus, Trash2, Upload } from "lucide-react";
+import { AlertOctagon, ArrowRight, ArrowRightLeft, CheckCircle2, FileSearch, Info, Lock, Plus, Trash2 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded } from "@/lib/api";
+import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
 import type { BudgetOverview, MaterialsResponse } from "@/lib/types";
 
 export default function BudgetPage() {
@@ -28,8 +30,9 @@ export default function BudgetPage() {
   // Quote audit
   const [quoteTitle, setQuoteTitle] = useState("半包报价单审核");
   const [quoteText, setQuoteText] = useState("");
-  const [quoteFile, setQuoteFile] = useState<File | null>(null);
+  const [quoteFiles, setQuoteFiles] = useState<File[]>([]);
   const [auditing, setAuditing] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -93,12 +96,12 @@ export default function BudgetPage() {
       const form = new FormData();
       form.append("title", quoteTitle);
       form.append("raw_text", quoteText);
-      if (quoteFile) {
-        form.append("file", await compressImageIfNeeded(quoteFile));
+      for (const f of quoteFiles) {
+        form.append("files", isImageFile(f) ? await compressImageIfNeeded(f) : f);
       }
       await api.upload(`/api/projects/${activeProject.id}/quote-audits`, form);
       setQuoteText("");
-      setQuoteFile(null);
+      setQuoteFiles([]);
       await loadData();
       notify("AI 报价审价已完成", "success");
     } catch (err) {
@@ -470,19 +473,20 @@ export default function BudgetPage() {
           AI 报价单与增项单审核（排查漏项 / 拆项 / 模糊规格）
         </h2>
         <form onSubmit={handleQuoteAudit} className="space-y-3 text-sm">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <input
-              value={quoteTitle}
-              onChange={(e) => setQuoteTitle(e.target.value)}
-              placeholder="审核名称"
-              className="sm:w-64 border rounded-xl px-3 py-2"
-            />
-            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#060b19]/80 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-              <Upload className="w-4 h-4 text-cyan-400" />
-              <span>{quoteFile ? quoteFile.name : "上传报价单截图（可选）"}</span>
-              <input type="file" accept="image/*" className="hidden" onChange={(e) => setQuoteFile(e.target.files?.[0] || null)} />
-            </label>
-          </div>
+          <input
+            value={quoteTitle}
+            onChange={(e) => setQuoteTitle(e.target.value)}
+            placeholder="审核名称"
+            className="w-full sm:w-80 border rounded-xl px-3 py-2"
+          />
+          <AttachmentDropzone
+            files={quoteFiles}
+            onChange={setQuoteFiles}
+            onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个报价单文件/截图`, "success")}
+            title="上传或直接 Ctrl+V 粘贴报价单截图、PDF、Markdown(.md)、HTML 或 Excel 报价单"
+            hint="系统会自动读取图片和 MD/HTML/TXT/CSV 文本内容交给 AI 造价师审价排雷"
+            compact
+          />
           <textarea
             rows={3}
             value={quoteText}
@@ -507,6 +511,19 @@ export default function BudgetPage() {
               <span className="text-xs font-normal text-slate-400 tabular-nums">{new Date(aud.created_at).toLocaleString()}</span>
             </div>
             <p className="text-slate-300">{aud.audit_summary}</p>
+            {aud.source_image_url && (
+              <button
+                type="button"
+                onClick={() => setPreviewTarget({ url: aud.source_image_url, name: `${aud.title}-主图` })}
+                className="inline-block rounded-xl overflow-hidden border border-cyan-500/30"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={withBasePath(aud.source_image_url)} alt={aud.title} className="w-28 h-20 object-cover" />
+              </button>
+            )}
+            {aud.attachments && aud.attachments.length > 0 && (
+              <AttachmentChips attachments={aud.attachments} onPreview={setPreviewTarget} />
+            )}
             <div className="space-y-2">
               {aud.risk_items.map((r, i) => (
                 <div key={i} className="p-2.5 rounded-lg bg-[#0b1426]/80 border border-cyan-500/20">
@@ -578,6 +595,7 @@ export default function BudgetPage() {
           </tbody>
         </table>
       </section>
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

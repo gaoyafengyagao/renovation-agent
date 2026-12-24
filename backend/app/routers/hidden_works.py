@@ -5,7 +5,7 @@ from ..database import get_db
 from ..models import HiddenWorkArchive, Project, Room
 from ..schemas import HiddenWorkOut, HiddenWorkQuery
 from ..services.ai_adapter import answer_hidden_work_question
-from ..services.storage import save_upload_file
+from ..services.storage import save_upload_attachment, save_upload_file
 
 router = APIRouter(prefix="/api", tags=["hidden_works"])
 
@@ -30,9 +30,14 @@ async def create_hidden_work(
     notes: str = Form(default=""),
     tags: str = Form(default=""),
     file: UploadFile = File(...),
+    attachment_files: list[UploadFile] = File(default=[]),
     db: Session = Depends(get_db),
 ):
     url = await save_upload_file(file, "hidden_works")
+    saved_attachments: list[dict] = []
+    for af in attachment_files:
+        if af and ((af.filename or "").strip() or (af.content_type or "").strip()):
+            saved_attachments.append(await save_upload_attachment(af, "hidden_works"))
     tag_list = [t.strip() for t in tags.replace("，", ",").split(",") if t.strip()]
     item = HiddenWorkArchive(
         project_id=project_id,
@@ -43,6 +48,7 @@ async def create_hidden_work(
         image_url=url,
         notes=notes,
         tags=tag_list,
+        attachments=saved_attachments,
     )
     db.add(item)
     db.commit()

@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Camera, Search, Sparkles } from "lucide-react";
+import { Search, Sparkles } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { HiddenWorkArchive, Room } from "@/lib/types";
 
@@ -20,7 +22,9 @@ export default function HiddenWorksPage() {
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [tags, setTags] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [uploading, setUploading] = useState(false);
   const [draftRestored, setDraftRestored] = useState(false);
 
@@ -73,7 +77,8 @@ export default function HiddenWorksPage() {
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProject || !file || !title.trim()) return;
+    const mainPhoto = photoFiles[0];
+    if (!activeProject || !mainPhoto || !title.trim()) return;
     setUploading(true);
     try {
       const form = new FormData();
@@ -83,12 +88,16 @@ export default function HiddenWorksPage() {
       form.append("title", title.trim());
       form.append("notes", notes);
       form.append("tags", tags);
-      form.append("file", await compressImageIfNeeded(file));
+      form.append("file", await compressImageIfNeeded(mainPhoto));
+      for (const af of attachmentFiles) {
+        form.append("attachment_files", isImageFile(af) ? await compressImageIfNeeded(af) : af);
+      }
       await api.upload(`/api/projects/${activeProject.id}/hidden-works`, form);
       setTitle("");
       setNotes("");
       setTags("");
-      setFile(null);
+      setPhotoFiles([]);
+      setAttachmentFiles([]);
       setDraftRestored(false);
       if (draftKey) clearDraft(draftKey);
       await loadData();
@@ -229,19 +238,36 @@ export default function HiddenWorksPage() {
           onChange={(e) => setNotes(e.target.value)}
           className="w-full border rounded-lg px-3 py-2"
         />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/30 bg-[#060b19]/80 cursor-pointer hover:border-cyan-400 text-xs font-medium text-slate-200">
-            <Camera className="w-4 h-4 text-cyan-400" />
-            <span>{file ? file.name : "选择或拍摄隐蔽工程全景图"}</span>
-            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-          </label>
-          <button
-            type="submit"
-            disabled={uploading || !file}
-            className="px-5 py-2 rounded-xl sci-btn-primary text-sm disabled:opacity-50"
-          >
-            {uploading ? "上传中..." : "存入隐蔽档案"}
-          </button>
+        <div className="space-y-3">
+          <AttachmentDropzone
+            files={photoFiles}
+            onChange={setPhotoFiles}
+            multiple={false}
+            imagesOnly
+            accept="image/*"
+            enableWindowPaste
+            onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 张隐蔽工程照片`, "success")}
+            title="选择、拖拽或直接 Ctrl+V 粘贴隐蔽工程全景照片 *"
+            hint="支持直接粘贴截图或手机拍照留底"
+            compact
+          />
+          <AttachmentDropzone
+            files={attachmentFiles}
+            onChange={setAttachmentFiles}
+            onPasted={(cnt) => notify(`已添加 ${cnt} 个附加文件`, "success")}
+            title="附带电路走向图 / 说明附件（可选，支持 PDF、MD、HTML 等）"
+            hint="如水电点位说明文档、管线定位备注 MD/PDF"
+            compact
+          />
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={uploading || photoFiles.length === 0}
+              className="px-5 py-2 rounded-xl sci-btn-primary text-sm disabled:opacity-50"
+            >
+              {uploading ? "上传中..." : "存入隐蔽档案"}
+            </button>
+          </div>
         </div>
       </form>
 
@@ -256,8 +282,14 @@ export default function HiddenWorksPage() {
                 highlighted ? "border-cyan-400 ring-2 ring-cyan-400/30 shadow-[0_0_24px_rgba(34,211,238,0.25)]" : ""
               }`}
             >
-              <img src={withBasePath(arc.image_url)} alt={arc.title} className="w-full h-44 object-cover bg-[#060b19]" />
-              <div className="p-3.5 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setPreviewTarget({ url: arc.image_url, name: arc.title })}
+                className="w-full block overflow-hidden"
+              >
+                <img src={withBasePath(arc.image_url)} alt={arc.title} className="w-full h-44 object-cover bg-[#060b19] hover:scale-105 transition" />
+              </button>
+              <div className="p-3.5 space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px]">
                   <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25 font-medium">
                     {arc.room_id ? roomMap[arc.room_id] : "全屋"} · {arc.wall_orientation}
@@ -266,11 +298,16 @@ export default function HiddenWorksPage() {
                 </div>
                 <div className="font-semibold text-sm text-slate-100">{arc.title}</div>
                 <p className="text-xs text-slate-400">{arc.notes}</p>
+                {arc.attachments && arc.attachments.length > 0 && (
+                  <AttachmentChips attachments={arc.attachments} onPreview={setPreviewTarget} />
+                )}
               </div>
             </div>
           );
         })}
       </div>
+
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

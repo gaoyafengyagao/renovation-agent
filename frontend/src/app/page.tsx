@@ -10,16 +10,27 @@ import {
   CheckCircle2,
   Clock,
   Mic,
+  Paperclip,
   RefreshCw,
   Sparkles,
   Wallet,
   X,
 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { AttachmentChips } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
+import {
+  ACCEPTED_UPLOAD_ATTR,
+  api,
+  compressImageIfNeeded,
+  extractClipboardFiles,
+  isImageFile,
+  withBasePath,
+} from "@/lib/api";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type {
   ApplianceItem,
+  AttachmentMeta,
   BudgetOverview,
   NotificationItem,
   RectificationIssue,
@@ -35,15 +46,17 @@ export default function DashboardPage() {
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Quick note (Voice / Text / Photo)
+  // Quick note (Voice / Text / Photo / Attachments)
   const [noteText, setNoteText] = useState("");
   const [noteImages, setNoteImages] = useState<string[]>([]);
+  const [noteAttachments, setNoteAttachments] = useState<AttachmentMeta[]>([]);
   const [uploadingNotePhoto, setUploadingNotePhoto] = useState(false);
   const notePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [listening, setListening] = useState(false);
   const [notePreview, setNotePreview] = useState<Record<string, unknown> | null>(null);
   const [noteStatus, setNoteStatus] = useState("");
   const [noteDraftRestored, setNoteDraftRestored] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const quickNoteDraftKey = activeProject ? `reno_draft_quick_note_${activeProject.id}` : "";
 
@@ -70,22 +83,23 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!quickNoteDraftKey) return;
-    const saved = readDraft<{ noteText?: string; noteImages?: string[] }>(quickNoteDraftKey);
-    if (saved && (saved.noteText || (saved.noteImages && saved.noteImages.length > 0))) {
+    const saved = readDraft<{ noteText?: string; noteImages?: string[]; noteAttachments?: AttachmentMeta[] }>(quickNoteDraftKey);
+    if (saved && (saved.noteText || (saved.noteImages && saved.noteImages.length > 0) || (saved.noteAttachments && saved.noteAttachments.length > 0))) {
       setNoteText(saved.noteText || "");
       setNoteImages(saved.noteImages || []);
+      setNoteAttachments(saved.noteAttachments || []);
       setNoteDraftRestored(true);
     }
   }, [quickNoteDraftKey]);
 
   useEffect(() => {
     if (!quickNoteDraftKey) return;
-    if (noteText.trim() || noteImages.length > 0) {
-      writeDraft(quickNoteDraftKey, { noteText, noteImages });
+    if (noteText.trim() || noteImages.length > 0 || noteAttachments.length > 0) {
+      writeDraft(quickNoteDraftKey, { noteText, noteImages, noteAttachments });
     } else {
       clearDraft(quickNoteDraftKey);
     }
-  }, [quickNoteDraftKey, noteText, noteImages]);
+  }, [quickNoteDraftKey, noteText, noteImages, noteAttachments]);
 
   const handleRefreshAlerts = async () => {
     if (!activeProject) return;
@@ -143,27 +157,38 @@ export default function DashboardPage() {
     recognition.start();
   };
 
-  const handleQuickNotePhotoUpload = async (fileList: FileList | null) => {
-    if (!activeProject || !fileList || fileList.length === 0) return;
+  const uploadQuickNoteFiles = async (rawFiles: File[]) => {
+    if (!activeProject || rawFiles.length === 0) return;
     setUploadingNotePhoto(true);
     try {
       const fd = new FormData();
-      for (const f of Array.from(fileList)) {
-        const compressed = await compressImageIfNeeded(f);
-        fd.append("files", compressed);
+      for (const f of rawFiles) {
+        const processed = isImageFile(f) ? await compressImageIfNeeded(f) : f;
+        fd.append("files", processed);
       }
-      const res = await api.upload<{ image_urls: string[] }>(
+      const res = await api.upload<{ image_urls: string[]; attachments: AttachmentMeta[] }>(
         `/api/projects/${activeProject.id}/quick-note/upload`,
         fd
       );
-      setNoteImages((prev) => [...prev, ...(res.image_urls || [])]);
-      notify(`已上传 ${res.image_urls?.length || 0} 张随手拍照片`, "success");
+      if (res.image_urls?.length) {
+        setNoteImages((prev) => [...prev, ...res.image_urls]);
+      }
+      if (res.attachments?.length) {
+        setNoteAttachments((prev) => [...prev, ...res.attachments]);
+      }
+      const totalAdded = (res.image_urls?.length || 0) + (res.attachments?.length || 0);
+      notify(`已上传 ${totalAdded} 个图片/附件`, "success");
     } catch (err) {
-      notify(err instanceof Error ? err.message : "随手拍上传失败", "error");
+      notify(err instanceof Error ? err.message : "随手拍/附件上传失败", "error");
     } finally {
       setUploadingNotePhoto(false);
       if (notePhotoInputRef.current) notePhotoInputRef.current.value = "";
     }
+  };
+
+  const handleQuickNotePhotoUpload = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    await uploadQuickNoteFiles(Array.from(fileList));
   };
 
   const handleParseNote = async (
@@ -171,18 +196,19 @@ export default function DashboardPage() {
     target: "auto" | "material" | "budget" | "idea" | "rectification" = "auto"
   ) => {
     const trimmed = noteText.trim();
-    if (!activeProject || (!trimmed && noteImages.length === 0)) return;
-    const effectiveText = trimmed || "现场随手拍记录";
+    if (!activeProject || (!trimmed && noteImages.length === 0 && noteAttachments.length === 0)) return;
+    const effectiveText = trimmed || "现场随手拍/附件记录";
     setNoteStatus(commit ? "正在归档入库..." : "AI 正在解析归类...");
     try {
       const res = await api.post<{ parsed: Record<string, unknown>; committed: { type: string } | null }>(
         `/api/projects/${activeProject.id}/quick-note?commit=${commit}&target=${target}`,
-        { text: effectiveText, image_urls: noteImages }
+        { text: effectiveText, image_urls: noteImages, attachments: noteAttachments }
       );
       if (commit) {
         setNotePreview(null);
         setNoteText("");
         setNoteImages([]);
+        setNoteAttachments([]);
         setNoteDraftRestored(false);
         if (quickNoteDraftKey) clearDraft(quickNoteDraftKey);
         const msg =
@@ -353,13 +379,22 @@ export default function DashboardPage() {
       </div>
 
       {/* Mobile-friendly Quick Voice/Text Note */}
-      <section className="rounded-2xl p-4 md:p-5 border border-cyan-400/35 bg-gradient-to-r from-[#0a1d3a]/90 via-[#0d2247]/90 to-[#1a1845]/90 shadow-[0_0_30px_rgba(6,182,212,0.16)]">
+      <section
+        onPaste={(e) => {
+          const pasted = extractClipboardFiles(e.clipboardData);
+          if (pasted.length > 0) {
+            e.preventDefault();
+            uploadQuickNoteFiles(pasted);
+          }
+        }}
+        className="rounded-2xl p-4 md:p-5 border border-cyan-400/35 bg-gradient-to-r from-[#0a1d3a]/90 via-[#0d2247]/90 to-[#1a1845]/90 shadow-[0_0_30px_rgba(6,182,212,0.16)]"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
           <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200">
             <Sparkles className="w-4 h-4 text-cyan-400" />
-            NEURAL QUICK-NOTE // 工地语音、随手拍与极简速记
+            NEURAL QUICK-NOTE // 工地语音、随手拍、Ctrl+V 粘贴截图与附件速记
           </div>
-          {(noteText.trim() || noteImages.length > 0) && (
+          {(noteText.trim() || noteImages.length > 0 || noteAttachments.length > 0) && (
             <div className="flex items-center gap-2 text-[11px]">
               <span className="text-cyan-300/80">
                 {noteDraftRestored ? "已从弱网草稿恢复" : "已自动暂存本地草稿"}
@@ -369,6 +404,7 @@ export default function DashboardPage() {
                 onClick={() => {
                   setNoteText("");
                   setNoteImages([]);
+                  setNoteAttachments([]);
                   setNotePreview(null);
                   setNoteDraftRestored(false);
                   if (quickNoteDraftKey) clearDraft(quickNoteDraftKey);
@@ -385,13 +421,13 @@ export default function DashboardPage() {
             <input
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
-              placeholder="例如：主卫墙砖发现两块空鼓明天重贴 / 今天买开关插座花了1850元"
+              placeholder="输入速记，或直接在此 Ctrl+V 粘贴截图 / 上传附件（PDF、MD、HTML 等）"
               className="flex-1 bg-transparent border-0 text-sm focus:outline-none focus:ring-0"
             />
             <input
               ref={notePhotoInputRef}
               type="file"
-              accept="image/*"
+              accept={ACCEPTED_UPLOAD_ATTR}
               multiple
               className="hidden"
               onChange={(e) => handleQuickNotePhotoUpload(e.target.files)}
@@ -401,9 +437,9 @@ export default function DashboardPage() {
               onClick={() => notePhotoInputRef.current?.click()}
               disabled={uploadingNotePhoto}
               className="ml-1.5 p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-50"
-              title="随手拍上传照片"
+              title="上传随手拍照片或附件（PDF/MD/HTML等）"
             >
-              <Camera className="w-4 h-4" />
+              <Paperclip className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -418,7 +454,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => handleParseNote(false)}
-              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0)}
+              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)}
               className="px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-sm font-medium whitespace-nowrap disabled:opacity-45"
             >
               AI 识别预览
@@ -426,7 +462,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => handleParseNote(true)}
-              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0)}
+              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)}
               className="px-4 py-2 rounded-xl sci-btn-primary text-sm whitespace-nowrap disabled:opacity-45"
             >
               直接归档
@@ -441,7 +477,8 @@ export default function DashboardPage() {
                 <img
                   src={withBasePath(img)}
                   alt={`随手拍-${idx + 1}`}
-                  className="w-14 h-14 object-cover rounded-lg border border-cyan-400/40"
+                  onClick={() => setPreviewTarget({ url: img, name: `随手拍-${idx + 1}` })}
+                  className="w-14 h-14 object-cover rounded-lg border border-cyan-400/40 cursor-pointer"
                 />
                 <button
                   type="button"
@@ -456,6 +493,15 @@ export default function DashboardPage() {
             <span className="text-[11px] text-cyan-300/80">
               已附 {noteImages.length} 张随手拍（归档到整改工单或巧思库将保留原图）
             </span>
+          </div>
+        )}
+        {noteAttachments.length > 0 && (
+          <div className="mt-2">
+            <AttachmentChips
+              attachments={noteAttachments}
+              onPreview={setPreviewTarget}
+              onRemove={(url) => setNoteAttachments((prev) => prev.filter((a) => a.url !== url))}
+            />
           </div>
         )}
         {noteStatus && <div className="text-xs text-cyan-300 mt-2">{noteStatus}</div>}
@@ -642,6 +688,7 @@ export default function DashboardPage() {
           </section>
         </div>
       </div>
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

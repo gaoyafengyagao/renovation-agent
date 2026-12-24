@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowRightLeft, CheckCircle2, Edit3, Plus, Ruler, Trash2 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api } from "@/lib/api";
+import { EntityAttachmentBar } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import type { ApplianceItem, Room, Task } from "@/lib/types";
 
 const APPLIANCE_CATEGORIES = ["大家电", "厨电", "卫浴", "定制", "门窗", "家具"];
@@ -21,6 +23,7 @@ const STATUS_OPTIONS = [
 export default function AppliancesPage() {
   const { activeProject, isOwner, notify, requestConfirm } = useProject();
   const [items, setItems] = useState<ApplianceItem[]>([]);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [showAdd, setShowAdd] = useState(false);
@@ -631,11 +634,24 @@ export default function AppliancesPage() {
                     )}
                   </div>
                 )}
+
+                <div className="pt-2 border-t border-cyan-500/15">
+                  <EntityAttachmentBar
+                    entityType="appliance"
+                    entityId={item.id}
+                    attachments={item.attachments}
+                    canDelete={isOwner}
+                    onChanged={loadData}
+                    onPreview={setPreviewTarget}
+                    notify={notify}
+                  />
+                </div>
               </div>
             </div>
           );
         })}
       </div>
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

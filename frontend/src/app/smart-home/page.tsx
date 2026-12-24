@@ -18,10 +18,11 @@ import {
   Trash2,
   Wallet,
   Wifi,
-  X,
   Zap,
 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
+import { AttachmentChips } from "@/components/AttachmentDropzone";
+import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import {
   DEVICE_CATEGORIES,
   DEVICE_STATUS_LIST,
@@ -31,8 +32,9 @@ import {
   type DeviceFormState,
   type PlanFormState,
 } from "@/components/SmartHomeModals";
-import { api, compressImageIfNeeded, withBasePath } from "@/lib/api";
+import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
 import type {
+  AttachmentMeta,
   Room,
   SmartHomeDevice,
   SmartHomeOverview,
@@ -92,7 +94,7 @@ export default function SmartHomePage() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab>("all");
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [showPresetMenu, setShowPresetMenu] = useState(false);
   const [importingPreset, setImportingPreset] = useState(false);
 
@@ -108,6 +110,7 @@ export default function SmartHomePage() {
   const [editingPlanId, setEditingPlanId] = useState<number | null>(null);
   const [planForm, setPlanForm] = useState<PlanFormState>(makeInitialPlanForm);
   const [planExistingImgs, setPlanExistingImgs] = useState<string[]>([]);
+  const [planExistingAtts, setPlanExistingAtts] = useState<AttachmentMeta[]>([]);
   const [planFiles, setPlanFiles] = useState<File[]>([]);
   const [savingPlan, setSavingPlan] = useState(false);
 
@@ -116,6 +119,7 @@ export default function SmartHomePage() {
   const [editingDeviceId, setEditingDeviceId] = useState<number | null>(null);
   const [deviceForm, setDeviceForm] = useState<DeviceFormState>(makeInitialDeviceForm);
   const [deviceExistingImgs, setDeviceExistingImgs] = useState<string[]>([]);
+  const [deviceExistingAtts, setDeviceExistingAtts] = useState<AttachmentMeta[]>([]);
   const [deviceFiles, setDeviceFiles] = useState<File[]>([]);
   const [savingDevice, setSavingDevice] = useState(false);
 
@@ -140,6 +144,7 @@ export default function SmartHomePage() {
   const openAddPlan = () => {
     setEditingPlanId(null);
     setPlanExistingImgs([]);
+    setPlanExistingAtts([]);
     setPlanFiles([]);
     const defaultMep = tasks.find((t) => t.code === "mep_briefing");
     setPlanForm({
@@ -152,6 +157,7 @@ export default function SmartHomePage() {
   const openEditPlan = (plan: SmartHomePlan) => {
     setEditingPlanId(plan.id);
     setPlanExistingImgs(plan.image_urls || []);
+    setPlanExistingAtts(plan.attachments || []);
     setPlanFiles([]);
     setPlanForm({
       title: plan.title,
@@ -193,12 +199,13 @@ export default function SmartHomePage() {
           wiring_requirements: planForm.wiring_requirements,
           scenes: planForm.scenes,
           image_urls: planExistingImgs,
+          attachments: planExistingAtts,
           notes: planForm.notes.trim(),
         });
         if (planFiles.length > 0) {
           const imgFd = new FormData();
           for (const f of planFiles) {
-            imgFd.append("files", await compressImageIfNeeded(f, 2000));
+            imgFd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 2000) : f);
           }
           await api.upload(`/api/smart-home/plans/${editingPlanId}/images`, imgFd);
         }
@@ -219,7 +226,7 @@ export default function SmartHomePage() {
         fd.append("wiring_requirements_json", JSON.stringify(planForm.wiring_requirements));
         fd.append("notes", planForm.notes.trim());
         for (const f of planFiles) {
-          fd.append("files", await compressImageIfNeeded(f, 2000));
+          fd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 2000) : f);
         }
         await api.upload(`/api/projects/${activeProject.id}/smart-home/plans`, fd);
       }
@@ -270,6 +277,7 @@ export default function SmartHomePage() {
   const openAddDevice = (presetCat?: string) => {
     setEditingDeviceId(null);
     setDeviceExistingImgs([]);
+    setDeviceExistingAtts([]);
     setDeviceFiles([]);
     const defaultInstall = tasks.find((t) => t.code === "lights_sanitary_install");
     setDeviceForm({
@@ -284,6 +292,7 @@ export default function SmartHomePage() {
   const openEditDevice = (dev: SmartHomeDevice) => {
     setEditingDeviceId(dev.id);
     setDeviceExistingImgs(dev.image_urls || []);
+    setDeviceExistingAtts(dev.attachments || []);
     setDeviceFiles([]);
     setDeviceForm({
       name: dev.name,
@@ -337,12 +346,13 @@ export default function SmartHomePage() {
           included_in_budget: deviceForm.included_in_budget,
           supplier: deviceForm.supplier.trim(),
           image_urls: deviceExistingImgs,
+          attachments: deviceExistingAtts,
           notes: deviceForm.notes.trim(),
         });
         if (deviceFiles.length > 0) {
           const imgFd = new FormData();
           for (const f of deviceFiles) {
-            imgFd.append("files", await compressImageIfNeeded(f, 1800));
+            imgFd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 1800) : f);
           }
           await api.upload(`/api/smart-home/devices/${editingDeviceId}/images`, imgFd);
         }
@@ -369,7 +379,7 @@ export default function SmartHomePage() {
         fd.append("supplier", deviceForm.supplier.trim());
         fd.append("notes", deviceForm.notes.trim());
         for (const f of deviceFiles) {
-          fd.append("files", await compressImageIfNeeded(f, 1800));
+          fd.append("files", isImageFile(f) ? await compressImageIfNeeded(f, 1800) : f);
         }
         await api.upload(`/api/projects/${activeProject.id}/smart-home/devices`, fd);
       }
@@ -884,7 +894,7 @@ export default function SmartHomePage() {
                             <button
                               key={idx}
                               type="button"
-                              onClick={() => setPreviewUrl(url)}
+                              onClick={() => setPreviewTarget({ url, name: `${plan.title}-图${idx + 1}` })}
                               className="relative group shrink-0 rounded-xl overflow-hidden border border-slate-700"
                             >
                               <img src={withBasePath(url)} alt="智能点位图" className="w-28 h-20 object-cover" />
@@ -894,6 +904,9 @@ export default function SmartHomePage() {
                             </button>
                           ))}
                         </div>
+                      )}
+                      {plan.attachments && plan.attachments.length > 0 && (
+                        <AttachmentChips attachments={plan.attachments} onPreview={setPreviewTarget} />
                       )}
                     </div>
 
@@ -1037,7 +1050,7 @@ export default function SmartHomePage() {
                         {dev.image_urls?.length > 0 ? (
                           <button
                             type="button"
-                            onClick={() => setPreviewUrl(dev.image_urls[0])}
+                            onClick={() => setPreviewTarget({ url: dev.image_urls[0], name: dev.name })}
                             className="relative group w-20 h-20 rounded-xl overflow-hidden border border-cyan-500/30 bg-[#060b19] shrink-0"
                             title="点击查看大图"
                           >
@@ -1136,13 +1149,16 @@ export default function SmartHomePage() {
                             <button
                               key={idx}
                               type="button"
-                              onClick={() => setPreviewUrl(url)}
+                              onClick={() => setPreviewTarget({ url, name: `${dev.name}-附图${idx + 2}` })}
                               className="shrink-0 rounded-lg overflow-hidden border border-slate-700"
                             >
                               <img src={withBasePath(url)} alt="设备附图" className="w-12 h-10 object-cover" />
                             </button>
                           ))}
                         </div>
+                      )}
+                      {dev.attachments && dev.attachments.length > 0 && (
+                        <AttachmentChips attachments={dev.attachments} onPreview={setPreviewTarget} />
                       )}
 
                       {/* Power, Compare Group & Plan Tags */}
@@ -1375,11 +1391,15 @@ export default function SmartHomePage() {
         tasks={tasks}
         existingImages={planExistingImgs}
         setExistingImages={setPlanExistingImgs}
+        existingAttachments={planExistingAtts}
+        setExistingAttachments={setPlanExistingAtts}
         files={planFiles}
         setFiles={setPlanFiles}
         submitting={savingPlan}
         onClose={() => setShowPlanModal(false)}
         onSubmit={handleSavePlan}
+        onPreview={setPreviewTarget}
+        onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个图片/附件`, "success")}
       />
 
       <SmartHomeDeviceModal
@@ -1392,34 +1412,18 @@ export default function SmartHomePage() {
         plans={data.plans.map((p) => ({ id: p.id, title: p.title }))}
         existingImages={deviceExistingImgs}
         setExistingImages={setDeviceExistingImgs}
+        existingAttachments={deviceExistingAtts}
+        setExistingAttachments={setDeviceExistingAtts}
         files={deviceFiles}
         setFiles={setDeviceFiles}
         submitting={savingDevice}
         onClose={() => setShowDeviceModal(false)}
         onSubmit={handleSaveDevice}
+        onPreview={setPreviewTarget}
+        onPasted={(cnt) => notify(`已从剪贴板粘贴 ${cnt} 个图片/附件`, "success")}
       />
 
-      {/* Image Lightbox */}
-      {previewUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
-          onClick={() => setPreviewUrl(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 text-white hover:bg-white/20"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={withBasePath(previewUrl)}
-            alt="智能方案/设备大图"
-            className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <AttachmentPreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
   );
 }

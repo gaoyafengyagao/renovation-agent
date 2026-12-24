@@ -150,6 +150,14 @@ def view_public_share(
             f"{u}?share_token={token}" if u.startswith("/uploads/") and "?" not in u else u
             for u in (item.verify_images or [])
         ]
+        item.attachments = [
+            (
+                {**a, "url": f"{a['url']}?share_token={token}"}
+                if isinstance(a, dict) and str(a.get("url", "")).startswith("/uploads/") and "?" not in str(a.get("url", ""))
+                else a
+            )
+            for a in (item.attachments or [])
+        ]
         serialized_issues.append(item)
 
     return {

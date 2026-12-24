@@ -22,7 +22,12 @@ from ..services.finance_rollup import (
     normalize_category,
     summarize_materials,
 )
-from ..services.storage import resolve_upload_path, save_upload_file
+from ..services.storage import (
+    extract_text_preview_from_file,
+    is_image_filename,
+    resolve_upload_path,
+    save_upload_attachment,
+)
 
 router = APIRouter(prefix="/api", tags=["budget"])
 
@@ -239,6 +244,7 @@ async def create_quote_audit(
     title: str = Form(default="报价单/增项单审核"),
     raw_text: str = Form(default=""),
     file: UploadFile | None = File(default=None),
+    files: list[UploadFile] = File(default=[]),
     _ctx: dict = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
@@ -248,17 +254,43 @@ async def create_quote_audit(
 
     url = ""
     image_paths = []
-    if file and file.filename:
-        url = await save_upload_file(file, "quotes")
-        p = resolve_upload_path(url)
-        if p:
-            image_paths.append(p)
+    attachments: list[dict] = []
+    extracted_texts: list[str] = []
+
+    incoming: list[UploadFile] = []
+    if file and ((file.filename or "").strip() or (file.content_type or "").strip()):
+        incoming.append(file)
+    for f in files:
+        if f and ((f.filename or "").strip() or (f.content_type or "").strip()):
+            incoming.append(f)
+
+    for f in incoming:
+        meta = await save_upload_attachment(f, "quotes")
+        p = resolve_upload_path(meta["url"])
+        if is_image_filename(meta["url"]):
+            if not url:
+                url = meta["url"]
+            else:
+                attachments.append(meta)
+            if p:
+                image_paths.append(p)
+        else:
+            attachments.append(meta)
+            if p:
+                txt = extract_text_preview_from_file(p, max_chars=8000)
+                if txt:
+                    extracted_texts.append(f"[附件 {meta['name']}]\n{txt}")
+
+    effective_text = raw_text
+    if extracted_texts:
+        joined = "\n\n".join(extracted_texts)
+        effective_text = f"{raw_text}\n\n{joined}".strip() if raw_text.strip() else joined
 
     res = audit_quote(
         project.ai_config,
         project.area_sqm,
         project.renovation_mode,
-        raw_text,
+        effective_text,
         image_paths,
         db=db,
         project_id=project_id,
@@ -267,9 +299,10 @@ async def create_quote_audit(
         project_id=project_id,
         title=title,
         source_image_url=url,
-        raw_text=raw_text,
+        raw_text=effective_text,
         audit_summary=res.get("audit_summary", ""),
         risk_items=res.get("risk_items", []),
+        attachments=attachments,
     )
     db.add(audit)
     db.commit()

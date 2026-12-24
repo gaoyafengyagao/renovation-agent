@@ -60,10 +60,17 @@ def _sync_sqlite_missing_columns(target_engine) -> None:
                     elif isinstance(val, str):
                         escaped = val.replace("'", "''")
                         default_sql = f" DEFAULT '{escaped}'"
-                elif col.nullable:
+                elif col.default is not None and col.default.is_callable:
+                    arg = getattr(col.default, "arg", None)
+                    arg_name = getattr(arg, "__name__", "")
+                    if "list" in arg_name or arg is list:
+                        default_sql = " DEFAULT '[]'"
+                    elif "dict" in arg_name or arg is dict:
+                        default_sql = " DEFAULT '{}'"
+                if not default_sql and col.nullable:
                     default_sql = " DEFAULT NULL"
-                else:
-                    # Skip non-nullable columns without scalar defaults to avoid breaking existing rows
+                if not default_sql:
+                    # Skip non-nullable columns without scalar/json defaults to avoid breaking existing rows
                     logger.warning("Cannot auto-migrate non-null column %s.%s without default", table.name, col.name)
                     continue
                 stmt = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}{default_sql}'

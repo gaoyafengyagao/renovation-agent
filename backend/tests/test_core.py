@@ -969,3 +969,215 @@ def test_smart_home_module_and_budget_sync(tmp_path: Path, monkeypatch):
         after_plan_del_budget = client.get(f"/api/projects/{pid}/budget").json()["summary"]
         assert after_plan_del_budget["total_contract"] < after_preset_budget["total_contract"]
 
+
+def test_attachment_formats_and_entity_attachments(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_attachments.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02"
+        b"\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    sample_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    sample_md = "# 水电施工规范\n\n- 零火线需全部到位\n- 本工程按实际发生结算存在增项风险\n".encode("utf-8")
+    sample_html = "<!doctype html><html><body><h1>智能开关点位说明</h1><script>alert(1)</script></body></html>".encode("utf-8")
+
+    try:
+        with TestClient(app) as client:
+            pid = client.get("/api/projects").json()[0]["id"]
+            tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+            first_task = tasks[0]
+
+            # 1. DesignDocument accepts .md primary + .html & .pdf attachments
+            doc_resp = client.post(
+                f"/api/projects/{pid}/documents",
+                data={"doc_type": "水电图", "title": "水电说明与预览包", "version": "v2"},
+                files=[
+                    ("file", ("spec.md", sample_md, "text/markdown")),
+                    ("files", ("points.html", sample_html, "text/html")),
+                    ("files", ("drawing.pdf", sample_pdf, "application/pdf")),
+                ],
+            )
+            assert doc_resp.status_code == 200
+            doc_data = doc_resp.json()
+            assert doc_data["file_url"].endswith(".md")
+            assert len(doc_data["attachments"]) == 2
+            att_exts = {Path(a["url"]).suffix.lower() for a in doc_data["attachments"]}
+            assert att_exts == {".html", ".pdf"}
+
+            # 2. Serving headers: UTF-8 markdown, sandbox CSP for HTML, attachment download
+            md_res = client.get(doc_data["file_url"])
+            assert md_res.status_code == 200
+            assert "text/markdown" in md_res.headers.get("content-type", "")
+            assert md_res.headers.get("x-content-type-options") == "nosniff"
+            assert "零火线" in md_res.text
+
+            html_att = next(a for a in doc_data["attachments"] if a["url"].endswith(".html"))
+            html_res = client.get(html_att["url"])
+            assert html_res.status_code == 200
+            assert "sandbox" in html_res.headers.get("content-security-policy", "")
+            assert html_res.headers.get("x-content-type-options") == "nosniff"
+
+            pdf_att = next(a for a in doc_data["attachments"] if a["url"].endswith(".pdf"))
+            dl_res = client.get(f"{pdf_att['url']}?download=1&name=水电图纸.pdf")
+            assert dl_res.status_code == 200
+            assert "attachment;" in dl_res.headers.get("content-disposition", "")
+
+            # 3. SmartHomePlan splits pasted/selected PNG into image_urls and .md/.pdf into attachments
+            plan_resp = client.post(
+                f"/api/projects/{pid}/smart-home/plans",
+                data={"title": "全屋智能说明方案", "ecosystem": "Apple HomeKit"},
+                files=[
+                    ("files", ("paste-diagram.png", tiny_png, "image/png")),
+                    ("files", ("scheme.md", sample_md, "text/markdown")),
+                    ("files", ("manual.pdf", sample_pdf, "application/pdf")),
+                ],
+            )
+            assert plan_resp.status_code == 200
+            plan_data = plan_resp.json()
+            assert len(plan_data["image_urls"]) == 1
+            assert plan_data["image_urls"][0].endswith(".png")
+            assert len(plan_data["attachments"]) == 2
+
+            # 4. QuoteAudit extracts text from .md attachment for rule-based risk audit and saves attachment
+            qa_resp = client.post(
+                f"/api/projects/{pid}/quote-audits",
+                data={"title": "Markdown报价说明书审核", "raw_text": ""},
+                files=[("files", ("quote.md", sample_md, "text/markdown"))],
+            )
+            assert qa_resp.status_code == 200
+            audit = qa_resp.json()["audit"]
+            assert "按实际发生结算" in audit["raw_text"]
+            assert len(audit["risk_items"]) >= 1
+            assert len(audit["attachments"]) == 1
+            assert audit["attachments"][0]["url"].endswith(".md")
+
+            # 5. Quick-note upload separates pasted PNG and .pdf/.md attachments; commit + share link propagates share_token
+            qn_up = client.post(
+                f"/api/projects/{pid}/quick-note/upload",
+                files=[
+                    ("files", ("clipboard.png", tiny_png, "image/png")),
+                    ("files", ("rectify-guide.html", sample_html, "text/html")),
+                ],
+            )
+            assert qn_up.status_code == 200
+            qn_payload = qn_up.json()
+            assert len(qn_payload["image_urls"]) == 1
+            assert len(qn_payload["attachments"]) == 1
+
+            qn_commit = client.post(
+                f"/api/projects/{pid}/quick-note?commit=true&target=rectification",
+                json={
+                    "text": "主卫水电开槽不规范需整改",
+                    "image_urls": qn_payload["image_urls"],
+                    "attachments": qn_payload["attachments"],
+                },
+            )
+            assert qn_commit.status_code == 200
+
+            share = client.post(f"/api/projects/{pid}/shares", json={"title": "含附件整改清单", "valid_days": 3}).json()
+            pub = client.get(f"/api/share/{share['token']}").json()
+            issue_with_att = next(i for i in pub["issues"] if len(i.get("attachments") or []) > 0)
+            shared_att_url = issue_with_att["attachments"][0]["url"]
+            assert f"share_token={share['token']}" in shared_att_url
+
+            # 6. Generic /api/attachments/task/{id} attach & owner-only delete + share_token public upload access under auth
+            task_att_res = client.post(
+                f"/api/attachments/task/{first_task['id']}",
+                files=[
+                    ("files", ("checklist.md", sample_md, "text/markdown")),
+                    ("files", ("blueprint.pdf", sample_pdf, "application/pdf")),
+                ],
+            )
+            assert task_att_res.status_code == 200
+            assert len(task_att_res.json()["attachments"]) == 2
+            att_to_del = task_att_res.json()["attachments"][0]["url"]
+
+            setup_auth = client.post(
+                "/api/auth/setup",
+                json={"enabled": True, "owner_passcode": "owner999", "member_passcode": "mem888"},
+            )
+            assert setup_auth.status_code == 200
+            member_tok = client.post("/api/auth/login", json={"passcode": "mem888"}).json()["access_token"]
+            owner_tok = client.post("/api/auth/login", json={"passcode": "owner999"}).json()["access_token"]
+            client.cookies.clear()
+
+            # Shared issue attachment remains readable via share_token even when auth is enabled
+            assert client.get(shared_att_url).status_code == 200
+            assert client.get(shared_att_url.split("?")[0]).status_code == 401
+
+            # Member cannot delete entity attachment; Owner can
+            assert (
+                client.delete(
+                    f"/api/attachments/task/{first_task['id']}?url={att_to_del}",
+                    headers={"Authorization": f"Bearer {member_tok}"},
+                ).status_code
+                == 403
+            )
+            del_ok = client.delete(
+                f"/api/attachments/task/{first_task['id']}?url={att_to_del}",
+                headers={"Authorization": f"Bearer {owner_tok}"},
+            )
+            assert del_ok.status_code == 200
+            assert len(del_ok.json()["attachments"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_sqlite_missing_attachments_migration(tmp_path: Path, monkeypatch):
+    from sqlalchemy import text
+
+    old_db = tmp_path / "legacy.db"
+    engine = create_engine(f"sqlite:///{old_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE tasks ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "project_id INTEGER NOT NULL, "
+                "room_id INTEGER, "
+                "code VARCHAR(64) DEFAULT '', "
+                "stage VARCHAR(64) DEFAULT '', "
+                "title VARCHAR(200) NOT NULL, "
+                "status VARCHAR(32) DEFAULT 'pending', "
+                "order_index INTEGER DEFAULT 1, "
+                "duration_days INTEGER DEFAULT 5, "
+                "notes TEXT DEFAULT ''"
+                ")"
+            )
+        )
+        conn.execute(text("INSERT INTO tasks (project_id, title) VALUES (1, '历史工序')"))
+
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+    db_mod.init_db()
+
+    with engine.connect() as conn:
+        cols = [row[1] for row in conn.execute(text("PRAGMA table_info(tasks)")).fetchall()]
+        assert "attachments" in cols
+        att_val = conn.execute(text("SELECT attachments FROM tasks WHERE title='历史工序'")).scalar()
+        assert att_val == "[]"
+
+
