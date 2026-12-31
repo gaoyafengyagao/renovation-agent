@@ -4,16 +4,13 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  AlertTriangle,
   Camera,
-  CheckCircle2,
   CheckSquare,
   CircuitBoard,
   Cpu,
   Edit3,
   FileImage,
   FolderLock,
-  Info,
   LayoutDashboard,
   Lightbulb,
   Lock,
@@ -26,9 +23,10 @@ import {
   Tags,
   Trash2,
   Wallet,
-  X,
+  WifiOff,
 } from "lucide-react";
-import { api, getActiveProjectId, setActiveProjectId, setAuthToken } from "@/lib/api";
+import { api, getActiveProjectId, setActiveProjectId, setAuthToken, withBasePath } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import {
   THEMES,
   applyThemeToDocument,
@@ -36,20 +34,24 @@ import {
   readStoredTheme,
   type ThemeId,
 } from "@/lib/themes";
-import type { AuthStatus, Project } from "@/lib/types";
+import type { ApplianceItem, AuthStatus, NotificationItem, Project, RectificationIssue } from "@/lib/types";
+import {
+  ConfirmDialog,
+  CreateProjectModal,
+  EditProjectModal,
+  ToastStack,
+  type ConfirmOptions,
+  type EditProjectFormState,
+  type NewProjectFormState,
+  type ToastItem,
+} from "./ProjectModals";
 
-export interface ConfirmOptions {
-  title: string;
-  description?: string;
-  confirmLabel?: string;
-  danger?: boolean;
-  onConfirm: () => Promise<void> | void;
-}
+export type { ConfirmOptions };
 
-interface ToastItem {
-  id: number;
-  type: "error" | "success" | "info";
-  message: string;
+export interface NavBadges {
+  unreadAlerts: number;
+  openIssues: number;
+  urgentPurchases: number;
 }
 
 interface ProjectContextValue {
@@ -57,6 +59,8 @@ interface ProjectContextValue {
   activeProject: Project | null;
   selectProject: (id: number) => void;
   reloadProjects: () => Promise<void>;
+  refreshBadges: () => Promise<void>;
+  badges: NavBadges;
   loading: boolean;
   userRole: "owner" | "member" | null;
   authEnabled: boolean;
@@ -72,6 +76,8 @@ const ProjectContext = createContext<ProjectContextValue>({
   activeProject: null,
   selectProject: () => {},
   reloadProjects: async () => {},
+  refreshBadges: async () => {},
+  badges: { unreadAlerts: 0, openIssues: 0, urgentPurchases: 0 },
   loading: true,
   userRole: "owner",
   authEnabled: false,
@@ -86,18 +92,62 @@ export function useProject() {
   return useContext(ProjectContext);
 }
 
-const NAV_ITEMS = [
-  { href: "/", label: "总览提醒", mobileLabel: "总览", icon: LayoutDashboard },
-  { href: "/tasks", label: "施工台账", mobileLabel: "施工", icon: CheckSquare },
-  { href: "/inspect", label: "现场巡检", mobileLabel: "巡检", icon: Camera },
-  { href: "/documents", label: "图纸资料", mobileLabel: "图纸", icon: FileImage },
-  { href: "/materials", label: "材料价格", mobileLabel: "价格", icon: Tags },
-  { href: "/appliances", label: "买装防呆", mobileLabel: "采买", icon: Refrigerator },
-  { href: "/smart-home", label: "全屋智能", mobileLabel: "智能", icon: CircuitBoard },
-  { href: "/ideas", label: "巧思灵感", mobileLabel: "巧思", icon: Lightbulb },
-  { href: "/hidden-works", label: "隐蔽档案", mobileLabel: "隐蔽", icon: FolderLock },
-  { href: "/budget", label: "资金审价", mobileLabel: "资金", icon: Wallet },
-  { href: "/settings", label: "档案设置", mobileLabel: "设置", icon: Settings },
+interface NavItemSpec {
+  href: string;
+  label: string;
+  mobileLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+  badgeKey?: keyof NavBadges;
+  badgeTone?: "amber" | "rose" | "cyan";
+}
+
+const NAV_GROUPS: { title: string; items: NavItemSpec[] }[] = [
+  {
+    title: "指挥与现场",
+    items: [
+      { href: "/", label: "总览提醒", mobileLabel: "总览", icon: LayoutDashboard, badgeKey: "unreadAlerts", badgeTone: "amber" },
+      { href: "/tasks", label: "施工台账", mobileLabel: "施工", icon: CheckSquare },
+      { href: "/inspect", label: "现场巡检", mobileLabel: "巡检", icon: Camera, badgeKey: "openIssues", badgeTone: "rose" },
+    ],
+  },
+  {
+    title: "选品与造价",
+    items: [
+      { href: "/materials", label: "材料比价", mobileLabel: "比价", icon: Tags },
+      { href: "/appliances", label: "买装防呆", mobileLabel: "采买", icon: Refrigerator, badgeKey: "urgentPurchases", badgeTone: "cyan" },
+      { href: "/smart-home", label: "全屋智能", mobileLabel: "智能", icon: CircuitBoard },
+      { href: "/budget", label: "资金审价", mobileLabel: "资金", icon: Wallet },
+    ],
+  },
+  {
+    title: "图纸与沉淀",
+    items: [
+      { href: "/documents", label: "图纸与规范", mobileLabel: "图纸", icon: FileImage },
+      { href: "/hidden-works", label: "隐蔽档案", mobileLabel: "隐蔽", icon: FolderLock },
+      { href: "/ideas", label: "巧思灵感", mobileLabel: "巧思", icon: Lightbulb },
+    ],
+  },
+  {
+    title: "系统管理",
+    items: [{ href: "/settings", label: "档案设置", mobileLabel: "设置", icon: Settings }],
+  },
+];
+
+const MOBILE_PRIMARY_TABS: NavItemSpec[] = [
+  NAV_GROUPS[0].items[0], // 总览
+  NAV_GROUPS[0].items[1], // 施工
+  NAV_GROUPS[0].items[2], // 巡检 (Center highlighted)
+  NAV_GROUPS[1].items[3], // 资金
+];
+
+const MOBILE_DRAWER_ITEMS: NavItemSpec[] = [
+  NAV_GROUPS[1].items[0],
+  NAV_GROUPS[1].items[1],
+  NAV_GROUPS[1].items[2],
+  NAV_GROUPS[2].items[0],
+  NAV_GROUPS[2].items[1],
+  NAV_GROUPS[2].items[2],
+  NAV_GROUPS[3].items[0],
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -105,18 +155,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeId, setActiveId] = useState<number>(1);
   const [loading, setLoading] = useState(true);
+  const [isOffline, setIsOffline] = useState(false);
+  const [badges, setBadges] = useState<NavBadges>({ unreadAlerts: 0, openIssues: 0, urgentPurchases: 0 });
+
   const [showCreate, setShowCreate] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [editForm, setEditForm] = useState({
-    name: "",
-    city: "",
-    area_sqm: 95,
-    house_type: "毛坯新房",
-    renovation_mode: "半包",
-    current_phase: "量房设计中",
-    start_date: "",
-    total_budget: 220000,
-  });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
   const [projectActionError, setProjectActionError] = useState("");
@@ -130,6 +173,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [confirmState, setConfirmState] = useState<ConfirmOptions | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  const [newForm, setNewForm] = useState<NewProjectFormState>({
+    name: "",
+    city: "上海",
+    area_sqm: 95,
+    house_type: "毛坯新房",
+    renovation_mode: "半包",
+    current_phase: "量房设计中",
+    total_budget: 220000,
+    has_central_ac: false,
+    has_fresh_air: false,
+    has_floor_heating: false,
+    has_custom_cabinets: true,
+    has_balcony_window: true,
+  });
+
+  const [editForm, setEditForm] = useState<EditProjectFormState>({
+    name: "",
+    city: "",
+    area_sqm: 95,
+    house_type: "毛坯新房",
+    renovation_mode: "半包",
+    current_phase: "量房设计中",
+    start_date: "",
+    total_budget: 220000,
+    has_central_ac: false,
+    has_fresh_air: false,
+    has_floor_heating: false,
+    has_custom_cabinets: true,
+    has_balcony_window: true,
+    elevator_width_mm: "",
+    elevator_depth_mm: "",
+    elevator_height_mm: "",
+  });
+
   const notify = useCallback((message: string, type: "error" | "success" | "info" = "info") => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
@@ -142,6 +219,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const stored = readStoredTheme();
     setThemeState(stored);
     applyThemeToDocument(stored);
+  }, []);
+
+  // Register PWA Service Worker & track network status for construction site offline resilience
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOffline(!navigator.onLine);
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register(withBasePath("/sw.js")).catch(() => {
+        // Ignore SW registration failure on insecure HTTP development origins
+      });
+    }
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, []);
 
   const setTheme = useCallback(
@@ -162,31 +259,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const onUnhandled = (event: PromiseRejectionEvent) => {
       const reason = event.reason;
-      const msg = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "请求失败，请检查网络或权限";
-      if (msg) {
-        notify(msg, "error");
-      }
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === "string"
+          ? reason
+          : "请求失败，请检查网络或权限";
+      if (msg) notify(msg, "error");
     };
     window.addEventListener("unhandledrejection", onUnhandled);
     return () => window.removeEventListener("unhandledrejection", onUnhandled);
   }, [notify]);
 
-  const [newForm, setNewForm] = useState({
-    name: "",
-    city: "上海",
-    area_sqm: 95,
-    house_type: "毛坯新房",
-    renovation_mode: "半包",
-    current_phase: "量房设计中",
-    total_budget: 220000,
-    has_central_ac: false,
-    has_fresh_air: false,
-    has_floor_heating: false,
-    has_custom_cabinets: true,
-    has_balcony_window: true,
-  });
-
   const isSharePage = pathname?.startsWith("/share/");
+  const activeProject = projects.find((p) => p.id === activeId) || projects[0] || null;
+
+  const refreshBadges = useCallback(async () => {
+    const pid = activeProject?.id;
+    if (!pid || isSharePage || (authStatus?.auth_enabled && !authStatus.authenticated)) return;
+    try {
+      const [notifs, rects, apps] = await Promise.all([
+        cachedGet<NotificationItem[]>(`/api/projects/${pid}/notifications`),
+        cachedGet<RectificationIssue[]>(`/api/projects/${pid}/rectifications`),
+        cachedGet<ApplianceItem[]>(`/api/projects/${pid}/appliances`),
+      ]);
+      const todayMs = new Date().setHours(0, 0, 0, 0);
+      const urgentCount = apps.filter((a) => {
+        if (a.status !== "shortlisted" && a.status !== "selected") return false;
+        if (!a.order_deadline) return false;
+        const diffDays = Math.round((new Date(a.order_deadline).getTime() - todayMs) / 86400000);
+        return diffDays <= 7;
+      }).length;
+      setBadges({
+        unreadAlerts: notifs.filter((n) => !n.is_read).length,
+        openIssues: rects.filter((r) => r.status !== "closed").length,
+        urgentPurchases: urgentCount,
+      });
+    } catch {
+      // Ignore badge refresh errors
+    }
+  }, [activeProject?.id, authStatus, isSharePage]);
+
+  useEffect(() => {
+    refreshBadges();
+  }, [refreshBadges, pathname]);
+
+  useEffect(() => {
+    const onMutated = () => {
+      refreshBadges();
+    };
+    window.addEventListener("renovation:data-mutated", onMutated);
+    return () => window.removeEventListener("renovation:data-mutated", onMutated);
+  }, [refreshBadges]);
 
   const reloadProjects = useCallback(async () => {
     try {
@@ -243,6 +367,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       );
       setAuthToken(res.access_token);
       setPasscodeInput("");
+      invalidateCache();
       await reloadProjects();
     } catch (err) {
       setAuthError((err as Error).message);
@@ -256,15 +381,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // ignore logout error
     }
     setAuthToken("");
+    invalidateCache();
     await reloadProjects();
   };
 
   const selectProject = (id: number) => {
     setActiveId(id);
     setActiveProjectId(id);
+    invalidateCache();
   };
-
-  const activeProject = projects.find((p) => p.id === activeId) || projects[0] || null;
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -289,12 +414,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     });
     setShowCreate(false);
     setNewForm((prev) => ({ ...prev, name: "" }));
+    invalidateCache();
     await reloadProjects();
     selectProject(created.id);
   };
 
   const openEditModal = (startInDelete = false) => {
     if (!activeProject) return;
+    const flags = activeProject.config_flags || {};
+    const elev = activeProject.elevator_dimensions || {};
     setEditForm({
       name: activeProject.name || "",
       city: activeProject.city || "",
@@ -304,6 +432,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       current_phase: activeProject.current_phase || "量房设计中",
       start_date: activeProject.start_date || "",
       total_budget: activeProject.total_budget || 0,
+      has_central_ac: Boolean(flags.has_central_ac),
+      has_fresh_air: Boolean(flags.has_fresh_air),
+      has_floor_heating: Boolean(flags.has_floor_heating),
+      has_custom_cabinets: flags.has_custom_cabinets !== false,
+      has_balcony_window: flags.has_balcony_window !== false,
+      elevator_width_mm: elev.elevator_width_mm ? String(elev.elevator_width_mm) : "",
+      elevator_depth_mm: elev.elevator_depth_mm ? String(elev.elevator_depth_mm) : "",
+      elevator_height_mm: elev.elevator_height_mm ? String(elev.elevator_height_mm) : "",
     });
     setConfirmDelete(startInDelete);
     setProjectActionError("");
@@ -316,6 +452,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setSavingProject(true);
     setProjectActionError("");
     try {
+      const elevatorDims: Record<string, number> = {};
+      if (Number(editForm.elevator_width_mm) > 0) elevatorDims.elevator_width_mm = Number(editForm.elevator_width_mm);
+      if (Number(editForm.elevator_depth_mm) > 0) elevatorDims.elevator_depth_mm = Number(editForm.elevator_depth_mm);
+      if (Number(editForm.elevator_height_mm) > 0) elevatorDims.elevator_height_mm = Number(editForm.elevator_height_mm);
+
       await api.patch<Project>(`/api/projects/${activeProject.id}`, {
         name: editForm.name.trim(),
         city: editForm.city.trim(),
@@ -325,9 +466,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         current_phase: editForm.current_phase.trim() || "量房设计中",
         start_date: editForm.start_date || undefined,
         total_budget: Number(editForm.total_budget) || 0,
+        elevator_dimensions: elevatorDims,
+        config_flags: {
+          ...(activeProject.config_flags || {}),
+          has_central_ac: editForm.has_central_ac,
+          has_fresh_air: editForm.has_fresh_air,
+          has_floor_heating: editForm.has_floor_heating,
+          has_custom_cabinets: editForm.has_custom_cabinets,
+          has_balcony_window: editForm.has_balcony_window,
+        },
       });
       setShowEditModal(false);
+      invalidateCache();
       await reloadProjects();
+      notify("项目档案、电梯限尺与施工流开关已更新", "success");
     } catch (err) {
       setProjectActionError(err instanceof Error ? err.message : "保存项目修改失败");
     } finally {
@@ -348,6 +500,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
       setShowEditModal(false);
       setConfirmDelete(false);
+      invalidateCache();
       await reloadProjects();
     } catch (err) {
       setProjectActionError(err instanceof Error ? err.message : "删除项目失败");
@@ -374,9 +527,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div>
               <div className="text-[10px] font-mono tracking-widest text-cyan-400/80 uppercase">
-                SECURITY GATEWAY // AUTH
+                FAMILY GATEWAY // 访问保护
               </div>
-              <h1 className="font-bold text-slate-100">智装终端 · 口令解锁</h1>
+              <h1 className="font-bold text-slate-100">智装管家 · 口令解锁</h1>
               <p className="text-xs text-slate-400">请输入主理人或家庭成员访问口令</p>
             </div>
           </div>
@@ -391,7 +544,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           />
           {authError && <div className="text-xs text-rose-400">{authError}</div>}
           <button type="submit" className="w-full py-2.5 rounded-xl sci-btn-primary text-sm">
-            验证进入智控台
+            验证进入管家
           </button>
         </form>
       </div>
@@ -399,6 +552,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const isOwner = !authStatus?.auth_enabled || authStatus.role === "owner";
+  const isDaylight = theme === "daylight";
 
   const handleConfirmSubmit = async () => {
     if (!confirmState) return;
@@ -413,6 +567,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const renderBadge = (item: NavItemSpec, compact = false) => {
+    if (!item.badgeKey) return null;
+    const count = badges[item.badgeKey];
+    if (!count || count <= 0) return null;
+    const toneCls =
+      item.badgeTone === "rose"
+        ? "bg-rose-500 text-white"
+        : item.badgeTone === "amber"
+        ? "bg-amber-500 text-slate-950"
+        : "bg-cyan-500 text-slate-950";
+    if (compact) {
+      return (
+        <span
+          className={`absolute -top-1 -right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums shadow ${toneCls}`}
+        >
+          {count > 99 ? "99+" : count}
+        </span>
+      );
+    }
+    return (
+      <span className={`ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${toneCls}`}>
+        {count > 99 ? "99+" : count}
+      </span>
+    );
+  };
+
+  const drawerBadgeTotal = MOBILE_DRAWER_ITEMS.reduce(
+    (acc, it) => acc + (it.badgeKey ? badges[it.badgeKey] || 0 : 0),
+    0
+  );
+
   return (
     <ProjectContext.Provider
       value={{
@@ -420,6 +605,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         activeProject,
         selectProject,
         reloadProjects,
+        refreshBadges,
+        badges,
         loading,
         userRole: authStatus?.role ?? "owner",
         authEnabled: Boolean(authStatus?.auth_enabled),
@@ -433,40 +620,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="min-h-screen flex flex-col md:flex-row">
         {/* PC Sidebar */}
         <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[#070d1d]/90 backdrop-blur-xl border-r border-cyan-500/20 z-30 shadow-[4px_0_30px_rgba(0,0,0,0.45)]">
-          <div className="p-4 border-b border-cyan-500/15 flex items-center gap-3 relative">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.22)]">
-              <Cpu className="w-5 h-5" />
+          <div className="px-3.5 py-2.5 border-b border-cyan-500/15 flex items-center gap-2.5 relative">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.22)]">
+              <Cpu className="w-4 h-4" />
             </div>
             <div>
-              <div className="font-bold text-slate-100 leading-tight tracking-wide flex items-center gap-1.5">
+              <div className="font-bold text-sm text-slate-100 leading-tight tracking-wide flex items-center gap-1.5">
                 智装管家
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/30">
+                <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-400/30">
                   AI
                 </span>
               </div>
-              <div className="text-[11px] text-cyan-400/80 flex items-center gap-1.5 mt-0.5">
+              <div className="text-[10px] text-cyan-400/80 flex items-center gap-1.5 mt-0.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
-                NEURAL HUD ONLINE
+                {isDaylight ? "全周期家装智能监理" : "NEURAL HUD ONLINE"}
               </div>
             </div>
           </div>
 
-          <div className="p-3 border-b border-cyan-500/15">
-            <div className="flex items-center justify-between mb-1.5 gap-1">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                ACTIVE PROJECT
-              </span>
+          <div className="px-3 py-2 border-b border-cyan-500/15">
+            <div className="flex items-center justify-between mb-1 gap-1">
+              <span className="text-[10px] font-medium tracking-wider text-slate-400">当前房屋档案</span>
               {isOwner && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-0.5">
                   {activeProject && (
                     <>
                       <button
                         type="button"
                         onClick={() => openEditModal(false)}
-                        title="编辑当前项目"
+                        title="编辑项目信息、电梯尺寸与工序开关"
                         className="p-1 rounded text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
@@ -474,16 +659,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"}
                         className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </>
                   )}
                   <button
                     type="button"
                     onClick={() => setShowCreate(true)}
-                    className="text-xs text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
+                    className="text-[11px] text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium ml-0.5"
                   >
-                    <Plus className="w-3.5 h-3.5" /> 新建
+                    <Plus className="w-3 h-3" /> 新建
                   </button>
                 </div>
               )}
@@ -491,7 +676,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <select
               value={activeProject?.id || ""}
               onChange={(e) => selectProject(Number(e.target.value))}
-              className="w-full text-sm border rounded-lg px-2.5 py-1.5 text-slate-100"
+              className="w-full text-xs border rounded-lg px-2 py-1 text-slate-100"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -500,50 +685,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </select>
             {activeProject && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]">
-                <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25 font-medium">
+              <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25 font-medium">
                   {activeProject.renovation_mode}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 tabular-nums">
                   {activeProject.area_sqm}㎡
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
                   {activeProject.current_phase}
                 </span>
               </div>
             )}
           </div>
 
-          <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = pathname === item.href;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                    active
-                      ? "bg-gradient-to-r from-cyan-500/20 to-indigo-500/15 text-cyan-200 border border-cyan-400/35 shadow-[0_0_18px_rgba(34,211,238,0.16)]"
-                      : "text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-100 border border-transparent"
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cyan-300" : ""}`} />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
+          <nav className="flex-1 px-2.5 py-1.5 space-y-1.5 overflow-y-auto">
+            {NAV_GROUPS.map((grp) => (
+              <div key={grp.title} className="space-y-0.5">
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  {grp.title}
+                </div>
+                {grp.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = pathname === item.href;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium transition ${
+                        active
+                          ? "bg-gradient-to-r from-cyan-500/20 to-indigo-500/15 text-cyan-200 border border-cyan-400/35 shadow-[0_0_16px_rgba(34,211,238,0.14)]"
+                          : "text-slate-400 hover:bg-cyan-500/10 hover:text-cyan-100 border border-transparent"
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cyan-300" : ""}`} />
+                      <span className="truncate">{item.label}</span>
+                      {renderBadge(item)}
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
 
           {/* Quick 4-Theme Switcher */}
-          <div className="px-3 py-2.5 border-t border-cyan-500/15 space-y-1.5">
+          <div className="px-3 py-2 border-t border-cyan-500/15 space-y-1">
             <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <Palette className="w-3 h-3 text-cyan-400" /> UI THEME
+                <Palette className="w-3 h-3 text-cyan-400" /> 界面主题
               </span>
               <span className="text-cyan-300/90">{getThemeOption(theme).name}</span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {THEMES.map((item) => {
                 const active = theme === item.id;
                 return (
@@ -552,14 +745,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => setTheme(item.id)}
                     title={item.tagline}
-                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition text-left ${
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition text-left ${
                       active
                         ? "border-cyan-400/50 bg-cyan-500/15 text-slate-100 shadow-sm"
                         : "border-slate-700/60 bg-[#060b19]/60 text-slate-400 hover:text-slate-200 hover:border-cyan-500/35"
                     }`}
                   >
                     <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                      className="w-2 h-2 rounded-full shrink-0 border border-white/25"
                       style={{
                         background: `linear-gradient(135deg, ${item.swatch}, ${item.swatchSecondary})`,
                       }}
@@ -571,13 +764,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="p-3 border-t border-cyan-500/15 text-[11px] text-slate-400 flex items-center justify-between">
+          <div className="px-3 py-2 border-t border-cyan-500/15 text-[11px] text-slate-400 flex items-center justify-between">
             <span className="font-mono tracking-wide text-cyan-400/75">
               {authStatus?.auth_enabled
                 ? authStatus.role === "owner"
-                  ? "OWNER // 主理人"
-                  : "MEMBER // 成员"
-                : "API-FIRST · HUD v2"}
+                  ? "主理人权限"
+                  : "家庭成员视角"
+                : "家庭协同已就绪"}
             </span>
             {authStatus?.auth_enabled && (
               <button
@@ -592,15 +785,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         {/* Mobile Top Header */}
-        <header className="md:hidden sticky top-0 z-20 bg-[#070d1d]/90 backdrop-blur-xl border-b border-cyan-500/20 px-4 py-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0">
+        <header className="md:hidden sticky top-0 z-20 bg-[#070d1d]/90 backdrop-blur-xl border-b border-cyan-500/20 px-3 py-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500/25 to-indigo-600/30 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shrink-0">
               <Cpu className="w-4 h-4" />
             </div>
             <select
               value={activeProject?.id || ""}
               onChange={(e) => selectProject(Number(e.target.value))}
-              className="text-sm font-semibold text-slate-100 bg-transparent border-0 truncate max-w-[180px] focus:outline-none"
+              className="text-sm font-semibold text-slate-100 bg-transparent border-0 min-w-0 w-full truncate focus:outline-none pr-1"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -609,18 +802,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0 relative">
+          <div className="flex items-center gap-0.5 shrink-0 relative">
             <button
               type="button"
               onClick={() => setShowThemeMenu((v) => !v)}
-              className="p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15"
+              className="p-2 rounded-lg text-cyan-300 hover:bg-cyan-500/15"
               title="切换界面主题"
               aria-label="切换界面主题"
             >
               <Palette className="w-4 h-4" />
             </button>
             {showThemeMenu && (
-              <div className="absolute right-0 top-10 w-44 sci-panel rounded-xl p-1.5 shadow-2xl z-40 space-y-1">
+              <div className="absolute right-0 top-11 w-48 sci-panel rounded-xl p-1.5 shadow-2xl z-40 space-y-1">
                 <div className="px-2 py-1 text-[10px] font-mono text-slate-400 uppercase">选择界面主题</div>
                 {THEMES.map((item) => {
                   const active = theme === item.id;
@@ -629,7 +822,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       key={item.id}
                       type="button"
                       onClick={() => setTheme(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs ${
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs ${
                         active
                           ? "bg-cyan-500/20 text-cyan-200 font-semibold"
                           : "text-slate-300 hover:bg-cyan-500/10"
@@ -654,15 +847,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => openEditModal(false)}
-                className="p-1.5 rounded-lg text-slate-300 hover:bg-cyan-500/15"
-                title="编辑或删除项目"
+                className="p-2 rounded-lg text-slate-300 hover:bg-cyan-500/15"
+                title="编辑项目与工序开关"
               >
                 <Edit3 className="w-4 h-4" />
               </button>
             )}
             <Link
               href="/settings"
-              className="p-1.5 rounded-lg text-slate-300 hover:bg-cyan-500/15"
+              className="p-2 rounded-lg text-slate-300 hover:bg-cyan-500/15"
               title="档案设置"
             >
               <Settings className="w-4 h-4" />
@@ -671,7 +864,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setShowCreate(true)}
-                className="text-xs px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-medium"
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-medium"
               >
                 + 新项目
               </button>
@@ -681,26 +874,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Content */}
         <main className="flex-1 md:pl-64 min-w-0">
+          {isOffline && (
+            <div className="bg-amber-500/15 border-b border-amber-400/40 px-4 py-2 text-xs text-amber-200 flex items-center justify-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>当前处于工地弱网 / 离线状态，已启用本地缓存查阅与表单草稿自动暂存保护</span>
+            </div>
+          )}
           <div className="max-w-6xl mx-auto p-4 md:p-6">{children}</div>
         </main>
 
-        {/* Mobile Bottom Tab Bar */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#070d1d]/95 backdrop-blur-xl border-t border-cyan-500/20 grid grid-cols-6 py-1.5 px-1">
-          {NAV_ITEMS.slice(0, 5).map((item) => {
+        {/* Mobile 5-Tab Bottom Bar with Site Inspection Center Action */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#070d1d]/95 backdrop-blur-xl border-t border-cyan-500/20 grid grid-cols-5 py-1.5 px-1.5">
+          {MOBILE_PRIMARY_TABS.map((item, idx) => {
             const Icon = item.icon;
             const active = pathname === item.href;
+            const isCenter = idx === 2;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setShowMobileMore(false)}
-                className={`flex flex-col items-center justify-center py-1 rounded-lg text-[11px] font-medium ${
-                  active
-                    ? "text-cyan-300 drop-shadow-[0_0_8px_rgba(34,211,238,0.55)]"
+                className={`relative flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium ${
+                  isCenter
+                    ? active
+                      ? "sci-btn-primary shadow-lg"
+                      : "bg-cyan-500/15 border border-cyan-400/35 text-cyan-200"
+                    : active
+                    ? "text-cyan-300"
                     : "text-slate-400"
                 }`}
               >
-                <Icon className={`w-5 h-5 mb-0.5 ${active ? "stroke-[2.3]" : ""}`} />
+                <div className="relative">
+                  <Icon className={`w-5 h-5 mb-0.5 ${active ? "stroke-[2.3]" : ""}`} />
+                  {renderBadge(item, true)}
+                </div>
                 <span>{item.mobileLabel}</span>
               </Link>
             );
@@ -708,469 +915,101 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => setShowMobileMore((v) => !v)}
-            className={`flex flex-col items-center justify-center py-1 rounded-lg text-[11px] font-medium ${
-              showMobileMore || NAV_ITEMS.slice(5).some((i) => i.href === pathname)
+            className={`relative flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium ${
+              showMobileMore || MOBILE_DRAWER_ITEMS.some((i) => i.href === pathname)
                 ? "text-cyan-300"
                 : "text-slate-400"
             }`}
           >
-            <MoreHorizontal className="w-5 h-5 mb-0.5" />
-            <span>更多</span>
+            <div className="relative">
+              <MoreHorizontal className="w-5 h-5 mb-0.5" />
+              {drawerBadgeTotal > 0 && (
+                <span className="absolute -top-1 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-cyan-500 text-slate-950 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {drawerBadgeTotal}
+                </span>
+              )}
+            </div>
+            <span>采买·档案</span>
           </button>
         </nav>
 
-        {/* Mobile More Drawer */}
+        {/* Mobile Categorized Drawer */}
         {showMobileMore && (
           <div
             className="md:hidden fixed inset-0 z-20 bg-black/65 backdrop-blur-sm flex items-end pb-16"
             onClick={() => setShowMobileMore(false)}
           >
             <div
-              className="w-full bg-[#0b1426] rounded-t-2xl p-4 grid grid-cols-4 gap-3 shadow-2xl border-t border-cyan-500/30"
+              className="w-full bg-[#0b1426] rounded-t-2xl p-4 space-y-3 shadow-2xl border-t border-cyan-500/30"
               onClick={(e) => e.stopPropagation()}
             >
-              {NAV_ITEMS.slice(5).map((item) => {
-                const Icon = item.icon;
-                const active = pathname === item.href;
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setShowMobileMore(false)}
-                    className={`flex flex-col items-center justify-center p-3 rounded-xl text-xs font-medium border ${
-                      active
-                        ? "bg-cyan-500/15 border-cyan-400/40 text-cyan-200"
-                        : "bg-[#070d1d] border-slate-700/60 text-slate-300"
-                    }`}
-                  >
-                    <Icon className="w-5 h-5 mb-1.5" />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
+              <div className="text-xs font-semibold text-slate-400 px-1">选品比价 · 图纸规范 · 隐蔽与灵感库</div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {MOBILE_DRAWER_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = pathname === item.href;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setShowMobileMore(false)}
+                      className={`relative flex flex-col items-center justify-center p-3 min-h-[68px] rounded-xl text-xs font-medium border ${
+                        active
+                          ? "bg-cyan-500/15 border-cyan-400/40 text-cyan-200"
+                          : "bg-[#070d1d] border-slate-700/60 text-slate-300"
+                      }`}
+                    >
+                      <div className="relative">
+                        <Icon className="w-5 h-5 mb-1.5" />
+                        {renderBadge(item, true)}
+                      </div>
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Create Project Modal */}
-      {showCreate && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateProject}
-            className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-100">初始化房屋智能档案</h3>
-              <button type="button" onClick={() => setShowCreate(false)} className="text-slate-400 hover:text-cyan-300">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-400">
-              系统将根据您的房型、装修模式与设备配置，自动裁剪半包施工 DAG 模板、采购倒计时与验收清单。
-            </p>
-            <div className="space-y-3 text-sm">
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">项目名称</label>
-                <input
-                  required
-                  placeholder="例如：万科三居室半包装修"
-                  value={newForm.name}
-                  onChange={(e) => setNewForm({ ...newForm, name: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">城市</label>
-                  <input
-                    value={newForm.city}
-                    onChange={(e) => setNewForm({ ...newForm, city: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">建筑面积 (㎡)</label>
-                  <input
-                    type="number"
-                    value={newForm.area_sqm}
-                    onChange={(e) => setNewForm({ ...newForm, area_sqm: Number(e.target.value) })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">房屋类型</label>
-                  <select
-                    value={newForm.house_type}
-                    onChange={(e) => setNewForm({ ...newForm, house_type: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  >
-                    <option value="毛坯新房">毛坯新房</option>
-                    <option value="二手老房翻新">二手老房翻新</option>
-                    <option value="精装微改">精装微改</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">装修模式</label>
-                  <select
-                    value={newForm.renovation_mode}
-                    onChange={(e) => setNewForm({ ...newForm, renovation_mode: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  >
-                    <option value="半包">半包</option>
-                    <option value="清包">清包</option>
-                    <option value="全包">全包</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">总预算（元）</label>
-                <input
-                  type="number"
-                  value={newForm.total_budget}
-                  onChange={(e) => setNewForm({ ...newForm, total_budget: Number(e.target.value) })}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
-              </div>
-              <div className="pt-1 space-y-2">
-                <span className="block text-slate-300 font-medium">关键系统开关（动态裁剪施工流）</span>
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={newForm.has_central_ac}
-                    onChange={(e) => setNewForm({ ...newForm, has_central_ac: e.target.checked })}
-                  />
-                  安装中央空调 / 风管机
-                </label>
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={newForm.has_fresh_air}
-                    onChange={(e) => setNewForm({ ...newForm, has_fresh_air: e.target.checked })}
-                  />
-                  安装新风系统
-                </label>
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={newForm.has_floor_heating}
-                    onChange={(e) => setNewForm({ ...newForm, has_floor_heating: e.target.checked })}
-                  />
-                  安装全屋地暖
-                </label>
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={newForm.has_custom_cabinets}
-                    onChange={(e) => setNewForm({ ...newForm, has_custom_cabinets: e.target.checked })}
-                  />
-                  做橱柜及全屋定制
-                </label>
-                <label className="flex items-center gap-2 text-slate-400">
-                  <input
-                    type="checkbox"
-                    checked={newForm.has_balcony_window}
-                    onChange={(e) => setNewForm({ ...newForm, has_balcony_window: e.target.checked })}
-                  />
-                  封阳台封窗（纳入半包前置DAG）
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCreate(false)}
-                className="px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800"
-              >
-                取消
-              </button>
-              <button type="submit" className="px-4 py-2 rounded-lg text-sm sci-btn-primary">
-                创建并生成方案
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <CreateProjectModal
+        open={showCreate}
+        form={newForm}
+        setForm={setNewForm}
+        onClose={() => setShowCreate(false)}
+        onSubmit={handleCreateProject}
+      />
 
-      {/* Edit / Delete Project Modal */}
-      {showEditModal && activeProject && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleUpdateProject}
-            className="sci-panel rounded-2xl max-w-md w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[10px] font-mono tracking-widest text-cyan-400/80 uppercase">
-                  ACTIVE PROJECT // MANAGE
-                </div>
-                <h3 className="text-lg font-bold text-slate-100">编辑当前项目档案</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowEditModal(false);
-                  setConfirmDelete(false);
-                }}
-                className="text-slate-400 hover:text-cyan-300"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <EditProjectModal
+        open={showEditModal}
+        activeProject={activeProject}
+        projectsCount={projects.length}
+        form={editForm}
+        setForm={setEditForm}
+        confirmDelete={confirmDelete}
+        setConfirmDelete={setConfirmDelete}
+        saving={savingProject}
+        error={projectActionError}
+        onClose={() => {
+          setShowEditModal(false);
+          setConfirmDelete(false);
+        }}
+        onSubmit={handleUpdateProject}
+        onDelete={handleDeleteProject}
+      />
 
-            <div className="space-y-3 text-sm">
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">项目名称</label>
-                <input
-                  required
-                  value={editForm.name}
-                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">城市</label>
-                  <input
-                    value={editForm.city}
-                    onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">建筑面积 (㎡)</label>
-                  <input
-                    type="number"
-                    value={editForm.area_sqm}
-                    onChange={(e) => setEditForm({ ...editForm, area_sqm: Number(e.target.value) })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">房屋类型</label>
-                  <select
-                    value={editForm.house_type}
-                    onChange={(e) => setEditForm({ ...editForm, house_type: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  >
-                    <option value="毛坯新房">毛坯新房</option>
-                    <option value="二手老房翻新">二手老房翻新</option>
-                    <option value="精装微改">精装微改</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">装修模式</label>
-                  <select
-                    value={editForm.renovation_mode}
-                    onChange={(e) => setEditForm({ ...editForm, renovation_mode: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  >
-                    <option value="半包">半包</option>
-                    <option value="清包">清包</option>
-                    <option value="全包">全包</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">当前阶段</label>
-                  <input
-                    value={editForm.current_phase}
-                    onChange={(e) => setEditForm({ ...editForm, current_phase: e.target.value })}
-                    placeholder="例如：水电改造中"
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">开工基准日</label>
-                  <input
-                    type="date"
-                    value={editForm.start_date}
-                    onChange={(e) => setEditForm({ ...editForm, start_date: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">总预算（元）</label>
-                <input
-                  type="number"
-                  value={editForm.total_budget}
-                  onChange={(e) => setEditForm({ ...editForm, total_budget: Number(e.target.value) })}
-                  className="w-full border rounded-lg px-3 py-2"
-                />
-                <p className="text-[11px] text-slate-400 mt-1">
-                  调整开工基准日会自动重算各施工工序与采购倒计时排期。
-                </p>
-              </div>
-            </div>
+      <ConfirmDialog
+        state={confirmState}
+        busy={confirmBusy}
+        onClose={() => setConfirmState(null)}
+        onConfirm={handleConfirmSubmit}
+      />
 
-            {projectActionError && (
-              <div className="text-xs text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-lg px-3 py-2">
-                {projectActionError}
-              </div>
-            )}
-
-            {confirmDelete && (
-              <div className="rounded-xl bg-rose-950/50 border border-rose-500/40 p-3 space-y-2.5">
-                <div className="text-xs text-rose-200 leading-relaxed">
-                  确认删除项目「<span className="font-semibold text-white">{activeProject.name}</span>」？
-                  将级联删除该项目的施工任务、图纸、材料价格、巧思与审价记录且不可恢复。
-                </div>
-                {projects.length <= 1 ? (
-                  <div className="text-xs text-amber-300">
-                    系统需至少保留 1 个房屋项目档案，请先新建其他项目后再删除当前项目。
-                  </div>
-                ) : (
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={savingProject}
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-3 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"
-                    >
-                      先不删
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingProject}
-                      onClick={handleDeleteProject}
-                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/25 border border-rose-400/50 text-rose-200 hover:bg-rose-500/35 disabled:opacity-50"
-                    >
-                      {savingProject ? "删除中..." : "确认彻底删除"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2 border-t border-cyan-500/15">
-              {!confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-400 hover:bg-rose-500/10 border border-rose-500/25"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  删除项目
-                </button>
-              ) : (
-                <span />
-              )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEditModal(false);
-                    setConfirmDelete(false);
-                  }}
-                  className="px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingProject}
-                  className="px-4 py-2 rounded-lg text-sm sci-btn-primary disabled:opacity-50"
-                >
-                  {savingProject ? "保存中..." : "保存修改"}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Global Reusable Confirm Dialog */}
-      {confirmState && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => !confirmBusy && setConfirmState(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="sci-panel rounded-2xl max-w-sm w-full p-5 space-y-4 border-cyan-400/35 shadow-2xl"
-          >
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  confirmState.danger !== false
-                    ? "bg-rose-500/15 text-rose-300 border border-rose-400/35"
-                    : "bg-cyan-500/15 text-cyan-300 border border-cyan-400/35"
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-100">{confirmState.title}</h3>
-                {confirmState.description && (
-                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{confirmState.description}</p>
-                )}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={confirmBusy}
-                onClick={() => setConfirmState(null)}
-                className="px-3.5 py-1.5 rounded-lg text-xs text-slate-400 hover:bg-slate-800 disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={confirmBusy}
-                onClick={handleConfirmSubmit}
-                className={`px-4 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-50 ${
-                  confirmState.danger !== false
-                    ? "bg-rose-500/25 border border-rose-400/50 text-rose-200 hover:bg-rose-500/35"
-                    : "sci-btn-primary"
-                }`}
-              >
-                {confirmBusy ? "处理中..." : confirmState.confirmLabel || "确认执行"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Global Toast Stack */}
-      {toasts.length > 0 && (
-        <div className="fixed top-4 right-4 z-[70] space-y-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`pointer-events-auto rounded-xl px-3.5 py-2.5 text-xs shadow-xl border backdrop-blur-md flex items-start gap-2 ${
-                t.type === "error"
-                  ? "bg-rose-950/90 border-rose-400/45 text-rose-100"
-                  : t.type === "success"
-                  ? "bg-emerald-950/90 border-emerald-400/45 text-emerald-100"
-                  : "bg-[#0b1426]/95 border-cyan-400/45 text-cyan-100"
-              }`}
-            >
-              {t.type === "error" ? (
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              ) : t.type === "success" ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              ) : (
-                <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-              )}
-              <span className="flex-1 leading-relaxed">{t.message}</span>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-                className="text-slate-400 hover:text-white shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <ToastStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
+      />
     </ProjectContext.Provider>
   );
 }

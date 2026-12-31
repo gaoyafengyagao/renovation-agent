@@ -7,8 +7,8 @@ ARG NEXT_PUBLIC_BASE_PATH=
 ENV BACKEND_ORIGIN=${BACKEND_ORIGIN} \
     NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH}
 
-COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 RUN npm run build

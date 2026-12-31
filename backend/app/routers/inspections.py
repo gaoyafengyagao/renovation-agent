@@ -14,6 +14,7 @@ from ..models import (
     Task,
 )
 from ..services.finance_rollup import normalize_category
+from ..services.auth import require_owner
 from ..schemas import (
     InspectionOut,
     QuickNoteRequest,
@@ -21,10 +22,15 @@ from ..schemas import (
     RectificationOut,
     RectificationUpdate,
 )
-from ..services.ai_adapter import analyze_inspection_images, parse_quick_note
+from ..services.ai_adapter import analyze_inspection_images_async, parse_quick_note
 from ..services.dag_engine import evaluate_alerts_and_milestones
 from ..services.knowledge_base import retrieve_relevant_knowledge
-from ..services.storage import extract_text_preview_from_file, resolve_upload_path, split_and_save_files
+from ..services.storage import (
+    delete_unreferenced_upload_urls,
+    extract_text_preview_from_file,
+    resolve_upload_path,
+    split_and_save_files,
+)
 
 router = APIRouter(prefix="/api", tags=["inspections"])
 
@@ -80,7 +86,7 @@ async def analyze_site_inspection(
     kb_docs = retrieve_relevant_knowledge(db, project_id, kb_query, top_k=2)
     snippets = [f"【{d.title}】\n{d.content}" for d in kb_docs]
 
-    ai_result = analyze_inspection_images(
+    ai_result = await analyze_inspection_images_async(
         project.ai_config,
         room.name if room else "",
         task.title if task else "",
@@ -183,7 +189,16 @@ def quick_note_parse_or_commit(
         att_note = f"（附文件 {len(payload.attachments)} 个）" if payload.attachments else ""
         extra_note = f"{photo_note}{att_note}"
         resolved_target = target
-        if resolved_target == "auto":
+        if resolved_target == "smart":
+            if action == "expense":
+                norm_c = normalize_category(str(parsed.get("category") or "主材"))
+                is_contract_like = any(k in note_text for k in ("半包", "施工款", "人工", "增项", "二期款", "首付", "尾款"))
+                resolved_target = "budget" if (norm_c == "半包施工" or is_contract_like) else "material"
+            elif action == "idea":
+                resolved_target = "idea"
+            else:
+                resolved_target = "rectification"
+        elif resolved_target == "auto":
             if action == "expense":
                 resolved_target = "budget"
             elif action == "idea":
@@ -345,3 +360,44 @@ def update_rectification(
     db.refresh(issue)
     evaluate_alerts_and_milestones(db, issue.project_id, background_tasks=background_tasks)
     return issue
+
+
+@router.delete("/inspections/{inspection_id}")
+def delete_inspection(
+    inspection_id: int,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    ins = db.query(Inspection).filter(Inspection.id == inspection_id).first()
+    if not ins:
+        raise HTTPException(status_code=404, detail="Inspection not found")
+    candidates = list(ins.image_urls or []) + [
+        a.get("url", "") for a in (ins.attachments or []) if isinstance(a, dict)
+    ]
+    db.delete(ins)
+    db.commit()
+    delete_unreferenced_upload_urls(db, candidates)
+    return {"ok": True}
+
+
+@router.delete("/rectifications/{issue_id}")
+def delete_rectification(
+    issue_id: int,
+    background_tasks: BackgroundTasks,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    issue = db.query(RectificationIssue).filter(RectificationIssue.id == issue_id).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+    pid = issue.project_id
+    candidates = (
+        list(issue.before_images or [])
+        + list(issue.verify_images or [])
+        + [a.get("url", "") for a in (issue.attachments or []) if isinstance(a, dict)]
+    )
+    db.delete(issue)
+    db.commit()
+    delete_unreferenced_upload_urls(db, candidates)
+    evaluate_alerts_and_milestones(db, pid, background_tasks=background_tasks)
+    return {"ok": True}

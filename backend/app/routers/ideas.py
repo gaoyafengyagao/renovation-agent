@@ -4,7 +4,8 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import RenovationIdea, Task
 from ..schemas import RenovationIdeaOut, RenovationIdeaUpdate
-from ..services.storage import split_and_save_files
+from ..services.auth import require_owner
+from ..services.storage import delete_unreferenced_upload_urls, split_and_save_files
 
 router = APIRouter(prefix="/api", tags=["ideas"])
 
@@ -112,10 +113,18 @@ def apply_idea_to_task(idea_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/ideas/{idea_id}")
-def delete_idea(idea_id: int, db: Session = Depends(get_db)):
+def delete_idea(
+    idea_id: int,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
     idea = db.query(RenovationIdea).filter(RenovationIdea.id == idea_id).first()
     if not idea:
         raise HTTPException(status_code=404, detail="Idea not found")
+    candidates = list(idea.image_urls or []) + [
+        a.get("url", "") for a in (idea.attachments or []) if isinstance(a, dict)
+    ]
     db.delete(idea)
     db.commit()
+    delete_unreferenced_upload_urls(db, candidates)
     return {"ok": True}

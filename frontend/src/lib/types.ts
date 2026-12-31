@@ -17,6 +17,7 @@ export interface Project {
   start_date: string;
   total_budget: number;
   config_flags: Record<string, boolean>;
+  elevator_dimensions?: Record<string, number>;
   ai_config: Record<string, unknown>;
   webhook_config: Record<string, string | boolean>;
 }
@@ -163,6 +164,7 @@ export interface RectificationIssue {
   before_images: string[];
   verify_images: string[];
   attachments?: AttachmentMeta[];
+  due_date?: string | null;
   created_at: string;
   closed_at: string | null;
 }
@@ -256,6 +258,7 @@ export interface NotificationItem {
   severity: string;
   title: string;
   body: string;
+  target_url?: string;
   is_read: boolean;
   sent_channels: string[];
   created_at: string;
@@ -268,8 +271,20 @@ export interface ShareLink {
   scope_type: string;
   room_id?: number | null;
   task_id?: number | null;
+  allow_contractor_upload?: boolean;
+  has_passcode?: boolean;
+  upload_count?: number;
   expires_at: string;
   created_at: string;
+}
+
+export interface KnowledgeDoc {
+  id: number;
+  project_id: number | null;
+  category: string;
+  title: string;
+  content: string;
+  keywords: string[];
 }
 
 export interface DesignDocument {

@@ -7,8 +7,12 @@ import {
   ArrowRight,
   Bell,
   Camera,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Compass,
   Mic,
   Paperclip,
   RefreshCw,
@@ -27,6 +31,7 @@ import {
   isImageFile,
   withBasePath,
 } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type {
   ApplianceItem,
@@ -34,17 +39,22 @@ import type {
   BudgetOverview,
   NotificationItem,
   RectificationIssue,
+  Room,
   Task,
 } from "@/lib/types";
 
 export default function DashboardPage() {
-  const { activeProject, loading, notify } = useProject();
+  const { activeProject, loading, notify, theme } = useProject();
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
   const [appliances, setAppliances] = useState<ApplianceItem[]>([]);
   const [issues, setIssues] = useState<RectificationIssue[]>([]);
   const [budget, setBudget] = useState<BudgetOverview | null>(null);
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [dataLoading, setDataLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [notifFilter, setNotifFilter] = useState<"unread" | "all">("all");
+  const [showOnboarding, setShowOnboarding] = useState(true);
 
   // Quick note (Voice / Text / Photo / Attachments)
   const [noteText, setNoteText] = useState("");
@@ -59,32 +69,63 @@ export default function DashboardPage() {
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
 
   const quickNoteDraftKey = activeProject ? `reno_draft_quick_note_${activeProject.id}` : "";
-
-  const loadAll = useCallback(async () => {
-    if (!activeProject) return;
-    const pid = activeProject.id;
-    const [tRes, aRes, iRes, bRes, nRes] = await Promise.all([
-      api.get<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`),
-      api.get<ApplianceItem[]>(`/api/projects/${pid}/appliances`),
-      api.get<RectificationIssue[]>(`/api/projects/${pid}/rectifications`),
-      api.get<BudgetOverview>(`/api/projects/${pid}/budget`),
-      api.get<NotificationItem[]>(`/api/projects/${pid}/notifications`),
-    ]);
-    setTasks(tRes.tasks);
-    setAppliances(aRes);
-    setIssues(iRes);
-    setBudget(bRes);
-    setNotifs(nRes);
-  }, [activeProject]);
+  const onboardingHideKey = activeProject ? `reno_hide_onboarding_${activeProject.id}` : "";
 
   useEffect(() => {
+    if (!onboardingHideKey || typeof window === "undefined") return;
+    setShowOnboarding(window.localStorage.getItem(onboardingHideKey) !== "1");
+  }, [onboardingHideKey]);
+
+  const toggleOnboarding = () => {
+    const next = !showOnboarding;
+    setShowOnboarding(next);
+    if (onboardingHideKey && typeof window !== "undefined") {
+      window.localStorage.setItem(onboardingHideKey, next ? "0" : "1");
+    }
+  };
+
+  const loadAll = useCallback(
+    async (force = false) => {
+      if (!activeProject) return;
+      const pid = activeProject.id;
+      try {
+        const [tRes, rRes, aRes, iRes, bRes, nRes] = await Promise.all([
+          cachedGet<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`, { force }),
+          cachedGet<Room[]>(`/api/projects/${pid}/rooms`, { force }),
+          cachedGet<ApplianceItem[]>(`/api/projects/${pid}/appliances`, { force }),
+          cachedGet<RectificationIssue[]>(`/api/projects/${pid}/rectifications`, { force }),
+          cachedGet<BudgetOverview>(`/api/projects/${pid}/budget`, { force }),
+          cachedGet<NotificationItem[]>(`/api/projects/${pid}/notifications`, { force }),
+        ]);
+        setTasks(tRes.tasks);
+        setRooms(rRes);
+        setAppliances(aRes);
+        setIssues(iRes);
+        setBudget(bRes);
+        setNotifs(nRes);
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    [activeProject]
+  );
+
+  useEffect(() => {
+    setDataLoading(true);
     loadAll();
   }, [loadAll]);
 
   useEffect(() => {
     if (!quickNoteDraftKey) return;
-    const saved = readDraft<{ noteText?: string; noteImages?: string[]; noteAttachments?: AttachmentMeta[] }>(quickNoteDraftKey);
-    if (saved && (saved.noteText || (saved.noteImages && saved.noteImages.length > 0) || (saved.noteAttachments && saved.noteAttachments.length > 0))) {
+    const saved = readDraft<{ noteText?: string; noteImages?: string[]; noteAttachments?: AttachmentMeta[] }>(
+      quickNoteDraftKey
+    );
+    if (
+      saved &&
+      (saved.noteText ||
+        (saved.noteImages && saved.noteImages.length > 0) ||
+        (saved.noteAttachments && saved.noteAttachments.length > 0))
+    ) {
       setNoteText(saved.noteText || "");
       setNoteImages(saved.noteImages || []);
       setNoteAttachments(saved.noteAttachments || []);
@@ -109,6 +150,7 @@ export default function DashboardPage() {
         `/api/projects/${activeProject.id}/notifications/refresh`
       );
       setNotifs(updated);
+      invalidateCache();
       notify("已完成排期与主动预警重算", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "重算失败", "error");
@@ -120,6 +162,19 @@ export default function DashboardPage() {
   const handleMarkRead = async (id: number) => {
     await api.post(`/api/notifications/${id}/read`);
     setNotifs((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    invalidateCache(`/api/projects/${activeProject?.id}/notifications`);
+  };
+
+  const handleMarkAllRead = async () => {
+    if (!activeProject) return;
+    try {
+      await api.post(`/api/projects/${activeProject.id}/notifications/read-all`);
+      setNotifs((prev) => prev.map((n) => ({ ...n, is_read: true })));
+      invalidateCache(`/api/projects/${activeProject.id}/notifications`);
+      notify("已将全部预警标记为已读", "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "操作失败", "error");
+    }
   };
 
   const handleVoiceInput = () => {
@@ -186,14 +241,9 @@ export default function DashboardPage() {
     }
   };
 
-  const handleQuickNotePhotoUpload = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    await uploadQuickNoteFiles(Array.from(fileList));
-  };
-
   const handleParseNote = async (
     commit: boolean,
-    target: "auto" | "material" | "budget" | "idea" | "rectification" = "auto"
+    target: "smart" | "auto" | "material" | "budget" | "idea" | "rectification" = "smart"
   ) => {
     const trimmed = noteText.trim();
     if (!activeProject || (!trimmed && noteImages.length === 0 && noteAttachments.length === 0)) return;
@@ -213,15 +263,16 @@ export default function DashboardPage() {
         if (quickNoteDraftKey) clearDraft(quickNoteDraftKey);
         const msg =
           res.committed?.type === "material_item"
-            ? "已归档至【材料价格台账】（避免重复记账）！"
+            ? "已智能归档至【材料比价台账】（避免重复记账）！"
             : res.committed?.type === "idea"
             ? "已收入【装修巧思灵感库】！"
             : res.committed?.type === "rectification_issue"
             ? "已生成【整改工单】待跟进！"
-            : "已成功归档入库！";
+            : "已归档至【施工/预算台账】！";
         setNoteStatus(msg);
         notify(msg, "success");
-        await loadAll();
+        invalidateCache();
+        await loadAll(true);
       } else {
         setNotePreview(res.parsed);
         setNoteStatus("");
@@ -233,29 +284,85 @@ export default function DashboardPage() {
     }
   };
 
-  if (loading || !activeProject) {
-    return <div className="py-12 text-center text-cyan-300/70 font-mono text-sm">SYNCING PROJECT TELEMETRY...</div>;
+  if (loading || !activeProject || dataLoading) {
+    return (
+      <div className="space-y-6">
+        <div className="sci-skeleton rounded-2xl h-20 w-full" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="sci-skeleton rounded-2xl h-28" />
+          ))}
+        </div>
+        <div className="sci-skeleton rounded-2xl h-32 w-full" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="sci-skeleton rounded-2xl h-72" />
+          <div className="sci-skeleton rounded-2xl h-72" />
+        </div>
+      </div>
+    );
   }
 
   const acceptedCount = tasks.filter((t) => t.status === "accepted").length;
+  const startedCount = tasks.filter((t) => t.status === "in_progress" || t.status === "accepted").length;
   const progressPct = tasks.length ? Math.round((acceptedCount / tasks.length) * 100) : 0;
   const openIssues = issues.filter((i) => i.status !== "closed");
   const highIssues = openIssues.filter((i) => i.severity === "high");
   const unreadNotifs = notifs.filter((n) => !n.is_read);
   const readyTasks = tasks.filter((t) => t.status === "ready" || t.status === "in_progress");
-  const urgentAppliances = appliances.filter((a) => a.status === "shortlisted" || a.status === "selected").slice(0, 4);
+  const urgentAppliances = appliances
+    .filter((a) => a.status === "shortlisted" || a.status === "selected")
+    .slice(0, 4);
+
+  const hasConfiguredAiOrWebhook =
+    String(activeProject.ai_config?.provider || "demo") !== "demo" ||
+    Boolean(
+      activeProject.webhook_config?.feishu_url ||
+        activeProject.webhook_config?.wecom_url ||
+        activeProject.webhook_config?.dingtalk_url
+    );
+  const lockedAppliancesCount = appliances.filter((a) => a.status !== "shortlisted").length;
+  const onboardingSteps = [
+    {
+      done: rooms.length >= 4,
+      title: "1. 核对房间与电梯实测尺寸",
+      desc: `已建 ${rooms.length} 个空间，用于家具家电与搬运防呆`,
+      href: "/settings",
+    },
+    {
+      done: hasConfiguredAiOrWebhook,
+      title: "2. 接入视觉大模型或手机推送",
+      desc: hasConfiguredAiOrWebhook ? "已开启模型/Webhook 通道" : "可选配置 Gemini/千问 VL 与企微飞书提醒",
+      href: "/settings",
+    },
+    {
+      done: lockedAppliancesCount > 0,
+      title: "3. 水电前锁定厨卫嵌入电器尺寸",
+      desc: lockedAppliancesCount > 0 ? `已锁定 ${lockedAppliancesCount} 款关键设备` : "烟灶/洗碗机/冰箱需在水电前锁尺寸",
+      href: "/appliances",
+    },
+    {
+      done: startedCount > 0,
+      title: "4. 启动首道工序现场交底",
+      desc: startedCount > 0 ? `已推进 ${startedCount} 道施工节点` : "对照量化验收清单开始量房与交底",
+      href: "/tasks",
+    },
+  ];
+  const visibleNotifs = notifFilter === "unread" ? unreadNotifs : notifs;
 
   return (
     <div className="space-y-6">
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <div className="text-[11px] font-mono tracking-widest text-cyan-400/80 uppercase">
-            COMMAND CENTER // 全周期数字孪生总览
-          </div>
+          {theme !== "daylight" && (
+            <div className="text-[11px] font-mono tracking-widest text-cyan-400/80 uppercase">
+              COMMAND CENTER // 全周期家装总览
+            </div>
+          )}
           <h1 className="text-xl md:text-2xl font-bold text-slate-100 mt-0.5">{activeProject.name}</h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5 tabular-nums">
-            {activeProject.city} · {activeProject.house_type} · {activeProject.renovation_mode} · 计划开工 {activeProject.start_date}
+            {activeProject.city} · {activeProject.house_type} · {activeProject.renovation_mode} · 计划开工{" "}
+            {activeProject.start_date}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -276,6 +383,50 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* Collapsible 4-Step Onboarding Guide */}
+      <section className="sci-panel rounded-2xl p-3.5 md:p-4 border-cyan-500/25">
+        <div
+          onClick={toggleOnboarding}
+          className="flex items-center justify-between gap-2 cursor-pointer select-none"
+        >
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-cyan-200">
+            <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span>
+              开工避坑准备向导（已完成 {onboardingSteps.filter((s) => s.done).length} / {onboardingSteps.length} 步）
+            </span>
+          </div>
+          <button type="button" className="text-xs text-slate-400 hover:text-cyan-300 inline-flex items-center gap-1">
+            <span>{showOnboarding ? "收起" : "展开向导"}</span>
+            {showOnboarding ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        </div>
+        {showOnboarding && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3">
+            {onboardingSteps.map((st) => (
+              <Link
+                key={st.title}
+                href={st.href}
+                className={`p-3 rounded-xl border transition block ${
+                  st.done
+                    ? "sci-subcard border-emerald-500/30 hover:border-emerald-400/50"
+                    : "sci-subcard hover:border-cyan-400/45"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-slate-100">
+                  <span>{st.title}</span>
+                  {st.done ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <ArrowRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1 leading-relaxed">{st.desc}</div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* KPI Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
@@ -307,14 +458,18 @@ export default function DashboardPage() {
           </div>
         </Link>
 
-        <Link href="/inspect" className="sci-panel sci-panel-hover rounded-2xl p-4 block">
+        <button
+          type="button"
+          onClick={() => setNotifFilter((v) => (v === "unread" ? "all" : "unread"))}
+          className="sci-panel sci-panel-hover rounded-2xl p-4 text-left block w-full"
+        >
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>未读主动预警</span>
             <Bell className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-2xl font-bold text-slate-100 tabular-nums">{unreadNotifs.length}</div>
-          <div className="text-xs text-slate-400 mt-1">采购倒计时 & 进场交底</div>
-        </Link>
+          <div className="text-xs text-slate-400 mt-1">采购倒计时 · 交底 · 超期催办</div>
+        </button>
 
         <Link href="/budget" className="sci-panel sci-panel-hover rounded-2xl p-4 block">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
@@ -330,15 +485,15 @@ export default function DashboardPage() {
         </Link>
       </div>
 
-      {/* Quick Access to Blueprints, Material Pricing, Smart Home & Ideas */}
+      {/* Quick Access Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Link
           href="/documents"
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
         >
           <div>
-            <div className="text-sm font-bold text-slate-100">户型图 · 设计图 · 封窗资料</div>
-            <div className="text-xs text-slate-400 mt-0.5">图纸与型材/玻璃/五金配置</div>
+            <div className="text-sm font-bold text-slate-100">图纸资料与规范知识库</div>
+            <div className="text-xs text-slate-400 mt-0.5">户型图 · 封窗参数 · 验收标准检索</div>
           </div>
           <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
         </Link>
@@ -347,8 +502,8 @@ export default function DashboardPage() {
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
         >
           <div>
-            <div className="text-sm font-bold text-slate-100">主材 · 辅料 · 电器 · 门窗价格</div>
-            <div className="text-xs text-slate-400 mt-0.5">单价计算与同组比价去重</div>
+            <div className="text-sm font-bold text-slate-100">主材 · 辅料 · 电器比价</div>
+            <div className="text-xs text-slate-400 mt-0.5">同组比价去重 & 1:1 双向同步</div>
           </div>
           <ArrowRight className="w-4 h-4 text-cyan-400 shrink-0" />
         </Link>
@@ -361,18 +516,18 @@ export default function DashboardPage() {
             <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
               {(budget?.summary.smart_home_total || 0) > 0
                 ? `已同步 ¥${(budget?.summary.smart_home_total || 0).toLocaleString()} 至总费用`
-                : "智能方案、品牌设备与费用同步"}
+                : "零火点位雷达、品牌设备与费用同步"}
             </div>
           </div>
           <ArrowRight className="w-4 h-4 text-indigo-400 shrink-0" />
         </Link>
         <Link
-          href="/ideas"
+          href="/hidden-works"
           className="sci-panel sci-panel-hover rounded-2xl p-3.5 flex items-center justify-between"
         >
           <div>
-            <div className="text-sm font-bold text-slate-100">装修巧思与灵感库</div>
-            <div className="text-xs text-slate-400 mt-0.5">沟通学到的点子绑定工序防遗忘</div>
+            <div className="text-sm font-bold text-slate-100">隐蔽工程六面墙记忆库</div>
+            <div className="text-xs text-slate-400 mt-0.5">封槽前拍齐方位 · AI 视觉定位管线</div>
           </div>
           <ArrowRight className="w-4 h-4 text-amber-300 shrink-0" />
         </Link>
@@ -392,7 +547,7 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
           <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200">
             <Sparkles className="w-4 h-4 text-cyan-400" />
-            NEURAL QUICK-NOTE // 工地语音、随手拍、Ctrl+V 粘贴截图与附件速记
+            工地语音、随手拍、Ctrl+V 粘贴截图与附件智能速记
           </div>
           {(noteText.trim() || noteImages.length > 0 || noteAttachments.length > 0) && (
             <div className="flex items-center gap-2 text-[11px]">
@@ -421,7 +576,7 @@ export default function DashboardPage() {
             <input
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
-              placeholder="输入速记，或直接在此 Ctrl+V 粘贴截图 / 上传附件（PDF、MD、HTML 等）"
+              placeholder="说一句“主卫墙砖两块空鼓”或“买开关花了1850元”，支持直接粘贴截图"
               className="flex-1 bg-transparent border-0 text-sm focus:outline-none focus:ring-0"
             />
             <input
@@ -430,21 +585,23 @@ export default function DashboardPage() {
               accept={ACCEPTED_UPLOAD_ATTR}
               multiple
               className="hidden"
-              onChange={(e) => handleQuickNotePhotoUpload(e.target.files)}
+              onChange={(e) => e.target.files && uploadQuickNoteFiles(Array.from(e.target.files))}
             />
             <button
               type="button"
               onClick={() => notePhotoInputRef.current?.click()}
               disabled={uploadingNotePhoto}
-              className="ml-1.5 p-1.5 rounded-lg text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-50"
-              title="上传随手拍照片或附件（PDF/MD/HTML等）"
+              className="ml-1.5 p-2 rounded-lg text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-50"
+              title="上传随手拍照片或附件"
             >
               <Paperclip className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleVoiceInput}
-              className={`ml-1 p-1.5 rounded-lg ${listening ? "bg-rose-500/20 text-rose-300 animate-pulse" : "text-cyan-300 hover:bg-cyan-500/15"}`}
+              className={`ml-1 p-2 rounded-lg ${
+                listening ? "bg-rose-500/20 text-rose-300 animate-pulse" : "text-cyan-300 hover:bg-cyan-500/15"
+              }`}
               title="语音输入"
             >
               <Mic className="w-4 h-4" />
@@ -454,18 +611,22 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => handleParseNote(false)}
-              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)}
+              disabled={
+                uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)
+              }
               className="px-3.5 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-sm font-medium whitespace-nowrap disabled:opacity-45"
             >
               AI 识别预览
             </button>
             <button
               type="button"
-              onClick={() => handleParseNote(true)}
-              disabled={uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)}
+              onClick={() => handleParseNote(true, "smart")}
+              disabled={
+                uploadingNotePhoto || (!noteText.trim() && noteImages.length === 0 && noteAttachments.length === 0)
+              }
               className="px-4 py-2 rounded-xl sci-btn-primary text-sm whitespace-nowrap disabled:opacity-45"
             >
-              直接归档
+              智能归档
             </button>
           </div>
         </div>
@@ -483,16 +644,14 @@ export default function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => setNoteImages((prev) => prev.filter((_, i) => i !== idx))}
-                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-900 border border-rose-400/60 text-rose-300 flex items-center justify-center"
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-slate-900 border border-rose-400/60 text-rose-300 flex items-center justify-center"
                   aria-label="移除照片"
                 >
-                  <X className="w-2.5 h-2.5" />
+                  <X className="w-3 h-3" />
                 </button>
               </div>
             ))}
-            <span className="text-[11px] text-cyan-300/80">
-              已附 {noteImages.length} 张随手拍（归档到整改工单或巧思库将保留原图）
-            </span>
+            <span className="text-[11px] text-cyan-300/80">已附 {noteImages.length} 张随手拍</span>
           </div>
         )}
         {noteAttachments.length > 0 && (
@@ -575,20 +734,39 @@ export default function DashboardPage() {
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Proactive Alerts */}
+        {/* Proactive Alerts with target_url jump & mark-all-read */}
         <section className="sci-panel rounded-2xl p-4 md:p-5">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="font-bold text-slate-100 flex items-center gap-2">
               <Bell className="w-4 h-4 text-amber-400" />
               实时进展与前置预警
             </h2>
-            <span className="text-xs text-slate-400 font-mono">共 {notifs.length} 条</span>
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setNotifFilter((v) => (v === "unread" ? "all" : "unread"))}
+                className="px-2 py-1 rounded-lg sci-subcard text-slate-300 hover:text-cyan-300"
+              >
+                {notifFilter === "unread" ? `仅未读 (${unreadNotifs.length})` : `全部 (${notifs.length})`}
+              </button>
+              {unreadNotifs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleMarkAllRead}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/15"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" /> 全部已读
+                </button>
+              )}
+            </div>
           </div>
           <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-            {notifs.length === 0 ? (
-              <p className="text-sm text-slate-400 py-6 text-center">暂无预警，点击右上角可重算最新提醒。</p>
+            {visibleNotifs.length === 0 ? (
+              <p className="text-sm text-slate-400 py-6 text-center">
+                {notifFilter === "unread" ? "当前没有未读预警。" : "暂无预警，点击右上角可重算最新提醒。"}
+              </p>
             ) : (
-              notifs.map((n) => (
+              visibleNotifs.map((n) => (
                 <div
                   key={n.id}
                   className={`p-3 rounded-xl border text-sm ${
@@ -602,17 +780,27 @@ export default function DashboardPage() {
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="font-semibold">{n.title}</div>
-                    {!n.is_read && (
-                      <button
-                        onClick={() => handleMarkRead(n.id)}
-                        className="text-xs text-cyan-300 hover:underline shrink-0"
-                      >
-                        已读
-                      </button>
-                    )}
+                    <div className="font-semibold min-w-0 flex-1 leading-snug">{n.title}</div>
+                    <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+                      {n.target_url && (
+                        <Link
+                          href={n.target_url}
+                          className="text-xs text-cyan-300 hover:underline font-medium inline-flex items-center gap-0.5"
+                        >
+                          去处理 <ArrowRight className="w-3 h-3" />
+                        </Link>
+                      )}
+                      {!n.is_read && (
+                        <button
+                          onClick={() => handleMarkRead(n.id)}
+                          className="text-xs text-slate-300 hover:text-cyan-300 hover:underline"
+                        >
+                          已读
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs mt-1 leading-relaxed opacity-85">{n.body}</p>
+                  <p className="text-xs mt-1 leading-relaxed opacity-85 whitespace-pre-line">{n.body}</p>
                 </div>
               ))
             )}
@@ -627,7 +815,10 @@ export default function DashboardPage() {
                 <Clock className="w-4 h-4 text-cyan-400" />
                 当前可执行 / 进行中工序
               </h2>
-              <Link href="/tasks" className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200">
+              <Link
+                href="/tasks"
+                className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200"
+              >
                 全部台账 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </div>
@@ -635,7 +826,7 @@ export default function DashboardPage() {
               {readyTasks.slice(0, 4).map((t) => (
                 <Link
                   key={t.id}
-                  href="/tasks"
+                  href={`/tasks?taskId=${t.id}`}
                   className="block p-3 rounded-xl sci-subcard hover:border-cyan-400/40 transition"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -663,15 +854,19 @@ export default function DashboardPage() {
           <section className="sci-panel rounded-2xl p-4 md:p-5">
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-bold text-slate-100">待定型号 / 即将到采购期设备</h2>
-              <Link href="/appliances" className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200">
+              <Link
+                href="/appliances"
+                className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1 hover:text-cyan-200"
+              >
                 买装管理 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </div>
             <div className="space-y-2">
               {urgentAppliances.map((item) => (
-                <div
+                <Link
                   key={item.id}
-                  className="flex items-center justify-between p-2.5 rounded-xl sci-subcard text-sm"
+                  href="/appliances"
+                  className="flex items-center justify-between p-2.5 rounded-xl sci-subcard hover:border-cyan-400/40 transition text-sm"
                 >
                   <div>
                     <div className="font-medium text-slate-100">{item.name}</div>
@@ -682,7 +877,7 @@ export default function DashboardPage() {
                   <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30">
                     {item.status === "selected" ? "已锁型号" : "待选型号"}
                   </span>
-                </div>
+                </Link>
               ))}
             </div>
           </section>

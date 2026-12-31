@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, BellRing, Bot, Check, Gauge, Lock, Palette, RefreshCw, Ruler, Save, Send } from "lucide-react";
+import { Activity, BellRing, Bot, Check, Gauge, Lock, Palette, RefreshCw, Save, Send } from "lucide-react";
 import { useProject } from "@/components/AppShell";
+import { RoomBackupManager } from "@/components/RoomBackupManager";
 import { api, setAuthToken } from "@/lib/api";
+import { invalidateCache } from "@/lib/cache";
 import { THEMES } from "@/lib/themes";
 import type { AiModelOption, AiUsageSummary, AuthStatus, Room } from "@/lib/types";
 
@@ -28,7 +30,8 @@ const DEFAULT_OPENAI_MODELS: AiModelOption[] = [
 ];
 
 export default function SettingsPage() {
-  const { activeProject, reloadProjects, userRole, authEnabled, isOwner, notify, theme, setTheme } = useProject();
+  const { activeProject, reloadProjects, userRole, authEnabled, isOwner, notify, requestConfirm, theme, setTheme } =
+    useProject();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [saveMsg, setSaveMsg] = useState("");
   const [webhookMsg, setWebhookMsg] = useState("");
@@ -79,8 +82,6 @@ export default function SettingsPage() {
     dingtalk_url: "",
     daily_push_enabled: true,
   });
-
-  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
 
   const loadData = useCallback(async () => {
     if (!activeProject) return;
@@ -265,26 +266,11 @@ export default function SettingsPage() {
         member_passcode: "",
         clear_member_passcode: false,
       }));
-      setAuthMsg(res.enabled ? "已开启家庭口令保护！公网/局域网访问需验证口令。" : "已关闭口令保护。");
+      setAuthMsg(res.enabled ? "已开启家庭口令保护！旧设备旧会话已同步轮换失效。" : "已关闭口令保护。");
+      invalidateCache();
       await loadData();
     } catch (err) {
       setAuthMsg((err as Error).message);
-    }
-  };
-
-  const handleSaveRoom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRoom) return;
-    try {
-      await api.patch(`/api/rooms/${editingRoom.id}`, {
-        dimensions: editingRoom.dimensions,
-        notes: editingRoom.notes,
-      });
-      setEditingRoom(null);
-      await loadData();
-      notify("空间尺寸已保存，并已自动重算家具家电尺寸防呆", "success");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "保存空间尺寸失败", "error");
     }
   };
 
@@ -933,97 +919,15 @@ export default function SettingsPage() {
         </div>
       </form>
 
-      {/* Room Dimensions Editor */}
-      <section className="sci-panel rounded-2xl p-4 md:p-5 space-y-3">
-        <h2 className="font-bold text-slate-100 flex items-center gap-2">
-          <Ruler className="w-4 h-4 text-cyan-400" />
-          空间实测尺寸台账（修改后自动重算家具家电尺寸防呆）
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {rooms.map((r) => (
-            <div key={r.id} className="p-3 rounded-xl sci-subcard text-xs space-y-1.5">
-              <div className="flex items-center justify-between font-semibold text-slate-100 text-sm">
-                <span>{r.name}</span>
-                {isOwner && (
-                  <button
-                    onClick={() => setEditingRoom(JSON.parse(JSON.stringify(r)))}
-                    className="text-xs text-cyan-300 hover:underline"
-                  >
-                    修改尺寸
-                  </button>
-                )}
-              </div>
-              <div className="text-slate-300 tabular-nums">
-                长×宽×高：{r.dimensions?.length_mm || "-"} × {r.dimensions?.width_mm || "-"} ×{" "}
-                {r.dimensions?.ceiling_height_mm || "-"} mm
-              </div>
-              <div className="text-slate-400 tabular-nums">
-                预留位：{r.dimensions?.slot_width_mm || "-"} × {r.dimensions?.slot_depth_mm || "-"} mm · 门洞：
-                {r.dimensions?.door_width_mm || "-"}×{r.dimensions?.door_height_mm || "-"} mm
-              </div>
-              {(r.dimensions?.elevator_width_mm || r.dimensions?.elevator_depth_mm || r.dimensions?.elevator_height_mm) && (
-                <div className="text-cyan-300/80 tabular-nums">
-                  电梯搬运限尺：{r.dimensions?.elevator_width_mm || "-"} × {r.dimensions?.elevator_depth_mm || "-"} ×{" "}
-                  {r.dimensions?.elevator_height_mm || "-"} mm
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {editingRoom && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleSaveRoom} className="sci-panel rounded-2xl max-w-lg w-full p-5 space-y-3 text-sm max-h-[90vh] overflow-y-auto">
-            <h3 className="font-bold text-slate-100">编辑【{editingRoom.name}】实测尺寸 (mm)</h3>
-            <p className="text-xs text-slate-400">
-              补齐门洞宽高与电梯轿厢尺寸后，买装防呆会自动核验大型冰箱/沙发/床垫能否顺利搬运入户。
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              {[
-                ["length_mm", "房间长度 (mm)"],
-                ["width_mm", "房间宽度 (mm)"],
-                ["ceiling_height_mm", "吊顶后净高 (mm)"],
-                ["slot_width_mm", "预留位宽度 (mm)"],
-                ["slot_depth_mm", "预留位进深 (mm)"],
-                ["door_width_mm", "门洞净宽 (mm)"],
-                ["door_height_mm", "门洞净高 (mm)"],
-                ["elevator_width_mm", "电梯门/轿厢宽 (mm)"],
-                ["elevator_depth_mm", "电梯轿厢深 (mm)"],
-                ["elevator_height_mm", "电梯门/轿厢高 (mm)"],
-              ].map(([key, label]) => (
-                <div key={key}>
-                  <label className="block text-xs text-slate-300 mb-1">{label}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingRoom.dimensions?.[key] || ""}
-                    onChange={(e) => {
-                      const nextDims = { ...(editingRoom.dimensions || {}) };
-                      const val = Number(e.target.value);
-                      if (!e.target.value || val <= 0) {
-                        delete nextDims[key];
-                      } else {
-                        nextDims[key] = val;
-                      }
-                      setEditingRoom({ ...editingRoom, dimensions: nextDims });
-                    }}
-                    className="w-full border rounded-lg px-3 py-1.5"
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditingRoom(null)} className="px-3 py-1.5 text-slate-400">
-                取消
-              </button>
-              <button type="submit" className="px-4 py-1.5 rounded-lg sci-btn-primary text-xs">
-                保存并重算防呆
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <RoomBackupManager
+        projectId={activeProject.id}
+        projectName={activeProject.name}
+        rooms={rooms}
+        isOwner={isOwner}
+        onReload={loadData}
+        notify={notify}
+        requestConfirm={requestConfirm}
+      />
     </div>
   );
 }

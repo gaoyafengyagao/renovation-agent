@@ -1,7 +1,7 @@
 {
-  "name": "智装管家 · AI 空间智控终端",
-  "short_name": "智装终端",
-  "description": "PC + 移动端科幻智能家装指挥台、采购倒计时与多模态视觉监理",
+  "name": "智装管家 · 全周期智能装修 Agent",
+  "short_name": "智装管家",
+  "description": "PC + 移动端智能家装监理、DAG 排期推理、尺寸防呆与多模态视觉巡检",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#040814",
@@ -11,6 +11,18 @@
       "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

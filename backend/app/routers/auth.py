@@ -1,13 +1,16 @@
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from ..services.auth import (
     AUTH_COOKIE_NAME,
     _load_auth_state,
+    check_login_rate_limit,
+    clear_login_failures,
     configure_passcode,
     create_access_token,
     extract_bearer_or_cookie,
     is_auth_enabled,
+    record_login_failure,
     require_owner,
     verify_access_token,
     verify_login_passcode,
@@ -27,12 +30,29 @@ class AuthSetupRequest(BaseModel):
     clear_member_passcode: bool = False
 
 
-def _set_auth_cookie(response: Response, token: str) -> None:
+def _is_secure_request(request: Request | None) -> bool:
+    if request is None:
+        return False
+    if request.url.scheme == "https":
+        return True
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return forwarded == "https"
+
+
+def _client_rate_key(request: Request) -> str:
+    forwarded_for = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if forwarded_for:
+        return forwarded_for
+    return (request.client.host if request.client else "unknown") or "unknown"
+
+
+def _set_auth_cookie(response: Response, token: str, request: Request | None = None) -> None:
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
         max_age=30 * 24 * 3600,
         httponly=True,
+        secure=_is_secure_request(request),
         samesite="lax",
         path="/",
     )
@@ -64,15 +84,19 @@ def auth_status(
 
 
 @router.post("/login")
-def login(payload: LoginRequest, response: Response):
+def login(payload: LoginRequest, request: Request, response: Response):
     if not is_auth_enabled():
         token = create_access_token("owner")
         return {"access_token": token, "role": "owner", "auth_enabled": False}
+    rate_key = _client_rate_key(request)
+    check_login_rate_limit(rate_key)
     role = verify_login_passcode(payload.passcode.strip())
     if not role:
+        record_login_failure(rate_key)
         raise HTTPException(status_code=401, detail="家庭口令错误")
+    clear_login_failures(rate_key)
     token = create_access_token(role)
-    _set_auth_cookie(response, token)
+    _set_auth_cookie(response, token, request)
     return {"access_token": token, "role": role, "auth_enabled": True}
 
 
@@ -83,7 +107,7 @@ def logout(response: Response):
 
 
 @router.post("/setup")
-def setup_auth(payload: AuthSetupRequest, response: Response, _ctx: dict = Depends(require_owner)):
+def setup_auth(payload: AuthSetupRequest, request: Request, response: Response, _ctx: dict = Depends(require_owner)):
     try:
         res = configure_passcode(
             payload.owner_passcode,
@@ -93,9 +117,10 @@ def setup_auth(payload: AuthSetupRequest, response: Response, _ctx: dict = Depen
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    clear_login_failures()
     token = create_access_token("owner") if res["enabled"] else ""
     if token:
-        _set_auth_cookie(response, token)
+        _set_auth_cookie(response, token, request)
     else:
         response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
     return {**res, "access_token": token}

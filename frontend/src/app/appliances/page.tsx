@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowRightLeft, CheckCircle2, Edit3, Plus, Ruler, Trash2 } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import { EntityAttachmentBar } from "@/components/AttachmentDropzone";
 import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import type { ApplianceItem, Room, Task } from "@/lib/types";
@@ -42,6 +43,9 @@ export default function AppliancesPage() {
     depth_mm: "",
     height_mm: "",
     clearance_side_mm: "10",
+    clearance_top_mm: "",
+    pit_distance_mm: "",
+    power_watt: "",
     buy_timing_note: "",
   });
 
@@ -56,23 +60,31 @@ export default function AppliancesPage() {
     depth_mm: "",
     height_mm: "",
     clearance_side_mm: "10",
+    clearance_top_mm: "",
+    pit_distance_mm: "",
+    power_watt: "",
     buy_timing_note: "",
     price_budget: 0,
     price_actual: 0,
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (force = false) => {
     if (!activeProject) return;
     const pid = activeProject.id;
     const [aRes, rRes, tRes] = await Promise.all([
-      api.get<ApplianceItem[]>(`/api/projects/${pid}/appliances`),
-      api.get<Room[]>(`/api/projects/${pid}/rooms`),
-      api.get<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`),
+      cachedGet<ApplianceItem[]>(`/api/projects/${pid}/appliances`, { force }),
+      cachedGet<Room[]>(`/api/projects/${pid}/rooms`, { force }),
+      cachedGet<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`, { force }),
     ]);
     setItems(aRes);
     setRooms(rRes);
     setTasks(tRes.tasks);
   }, [activeProject]);
+
+  const refreshData = useCallback(async () => {
+    invalidateCache();
+    await loadData(true);
+  }, [loadData]);
 
   useEffect(() => {
     loadData();
@@ -81,7 +93,7 @@ export default function AppliancesPage() {
   const handleStatusChange = async (id: number, status: string) => {
     try {
       await api.patch(`/api/appliances/${id}`, { status });
-      await loadData();
+      await refreshData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新状态失败", "error");
     }
@@ -91,7 +103,7 @@ export default function AppliancesPage() {
     try {
       await api.post(`/api/appliances/${id}/sync-material`);
       setSyncedId(id);
-      await loadData();
+      await refreshData();
       notify("已 1:1 同步至材料价格台账", "success");
       setTimeout(() => setSyncedId(null), 2000);
     } catch (err) {
@@ -115,6 +127,9 @@ export default function AppliancesPage() {
       depth_mm: dims.depth_mm ? String(dims.depth_mm) : "",
       height_mm: dims.height_mm ? String(dims.height_mm) : "",
       clearance_side_mm: dims.clearance_side_mm !== undefined ? String(dims.clearance_side_mm) : "10",
+      clearance_top_mm: dims.clearance_top_mm ? String(dims.clearance_top_mm) : "",
+      pit_distance_mm: dims.pit_distance_mm ? String(dims.pit_distance_mm) : "",
+      power_watt: dims.power_watt ? String(dims.power_watt) : "",
       buy_timing_note: item.buy_timing_note || "",
     });
   };
@@ -130,6 +145,9 @@ export default function AppliancesPage() {
       if (editForm.depth_mm) nextDims.depth_mm = Number(editForm.depth_mm);
       if (editForm.height_mm) nextDims.height_mm = Number(editForm.height_mm);
       nextDims.clearance_side_mm = editForm.clearance_side_mm ? Number(editForm.clearance_side_mm) : 0;
+      if (editForm.clearance_top_mm) nextDims.clearance_top_mm = Number(editForm.clearance_top_mm);
+      if (editForm.pit_distance_mm) nextDims.pit_distance_mm = Number(editForm.pit_distance_mm);
+      if (editForm.power_watt) nextDims.power_watt = Number(editForm.power_watt);
 
       await api.patch(`/api/appliances/${id}`, {
         name: editForm.name.trim(),
@@ -144,7 +162,7 @@ export default function AppliancesPage() {
         buy_timing_note: editForm.buy_timing_note.trim(),
       });
       setEditingId(null);
-      await loadData();
+      await refreshData();
       notify("尺寸、型号与价格已保存并重算防呆校验", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "保存失败", "error");
@@ -162,7 +180,7 @@ export default function AppliancesPage() {
       onConfirm: async () => {
         try {
           await api.delete(`/api/appliances/${item.id}`);
-          await loadData();
+          await refreshData();
           notify("已删除该买装台账条目", "success");
         } catch (err) {
           notify(err instanceof Error ? err.message : "删除失败", "error");
@@ -190,6 +208,9 @@ export default function AppliancesPage() {
           depth_mm: form.depth_mm ? Number(form.depth_mm) : undefined,
           height_mm: form.height_mm ? Number(form.height_mm) : undefined,
           clearance_side_mm: form.clearance_side_mm ? Number(form.clearance_side_mm) : 0,
+          clearance_top_mm: form.clearance_top_mm ? Number(form.clearance_top_mm) : undefined,
+          pit_distance_mm: form.pit_distance_mm ? Number(form.pit_distance_mm) : undefined,
+          power_watt: form.power_watt ? Number(form.power_watt) : undefined,
         },
       });
       setShowAdd(false);
@@ -204,11 +225,14 @@ export default function AppliancesPage() {
         depth_mm: "",
         height_mm: "",
         clearance_side_mm: "10",
+        clearance_top_mm: "",
+        pit_distance_mm: "",
+        power_watt: "",
         buy_timing_note: "",
         price_budget: 0,
         price_actual: 0,
       });
-      await loadData();
+      await refreshData();
       notify("已添加家具/家电并完成尺寸防呆与排期计算", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "添加失败", "error");
@@ -347,6 +371,29 @@ export default function AppliancesPage() {
               className="border rounded-lg px-3 py-2"
             />
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="number"
+              placeholder="顶部散热/预留余量(mm，选填)"
+              value={form.clearance_top_mm}
+              onChange={(e) => setForm({ ...form, clearance_top_mm: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+            <input
+              type="number"
+              placeholder="马桶坑距(mm，如 305/400，选填)"
+              value={form.pit_distance_mm}
+              onChange={(e) => setForm({ ...form, pit_distance_mm: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+            <input
+              type="number"
+              placeholder="额定功率(W，≥2500自动提示专线)"
+              value={form.power_watt}
+              onChange={(e) => setForm({ ...form, power_watt: e.target.value })}
+              className="border rounded-lg px-3 py-2"
+            />
+          </div>
           <input
             placeholder="购买/安装时机说明（如：水电交底前定型号）"
             value={form.buy_timing_note}
@@ -383,9 +430,18 @@ export default function AppliancesPage() {
                       <span className="text-slate-500 tabular-nums">
                         · {item.dimensions?.width_mm || "-"}×{item.dimensions?.depth_mm || "-"}×
                         {item.dimensions?.height_mm || "-"} mm
-                        {item.dimensions?.clearance_side_mm ? ` (散热${item.dimensions.clearance_side_mm}mm)` : ""}
+                        {item.dimensions?.clearance_side_mm ? ` (侧散热${item.dimensions.clearance_side_mm}mm)` : ""}
+                        {item.dimensions?.clearance_top_mm ? ` (顶留${item.dimensions.clearance_top_mm}mm)` : ""}
                       </span>
                     )}
+                    {item.dimensions?.pit_distance_mm ? (
+                      <span className="text-slate-500 tabular-nums">· 坑距{item.dimensions.pit_distance_mm}mm</span>
+                    ) : null}
+                    {item.dimensions?.power_watt ? (
+                      <span className={`tabular-nums ${item.dimensions.power_watt >= 2500 ? "text-amber-300" : "text-slate-500"}`}>
+                        · {item.dimensions.power_watt}W{item.dimensions.power_watt >= 2500 ? "(专线)" : ""}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -546,6 +602,29 @@ export default function AppliancesPage() {
                       />
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="number"
+                        placeholder="顶部散热/余量(mm)"
+                        value={editForm.clearance_top_mm}
+                        onChange={(e) => setEditForm({ ...editForm, clearance_top_mm: e.target.value })}
+                        className="border rounded-lg px-2 py-1"
+                      />
+                      <input
+                        type="number"
+                        placeholder="马桶坑距(mm)"
+                        value={editForm.pit_distance_mm}
+                        onChange={(e) => setEditForm({ ...editForm, pit_distance_mm: e.target.value })}
+                        className="border rounded-lg px-2 py-1"
+                      />
+                      <input
+                        type="number"
+                        placeholder="额定功率(W)"
+                        value={editForm.power_watt}
+                        onChange={(e) => setEditForm({ ...editForm, power_watt: e.target.value })}
+                        className="border rounded-lg px-2 py-1"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <select
                         value={editForm.linked_task_id}
                         onChange={(e) => setEditForm({ ...editForm, linked_task_id: e.target.value })}
@@ -641,7 +720,7 @@ export default function AppliancesPage() {
                     entityId={item.id}
                     attachments={item.attachments}
                     canDelete={isOwner}
-                    onChanged={loadData}
+                    onChanged={refreshData}
                     onPreview={setPreviewTarget}
                     notify={notify}
                   />

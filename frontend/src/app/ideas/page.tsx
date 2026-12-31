@@ -6,6 +6,7 @@ import { useProject } from "@/components/AppShell";
 import { AttachmentChips, AttachmentDropzone } from "@/components/AttachmentDropzone";
 import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import { clearDraft, readDraft, writeDraft } from "@/lib/draft";
 import type { AttachmentMeta, RenovationIdea, Room, Task } from "@/lib/types";
 
@@ -42,18 +43,23 @@ export default function IdeasPage() {
   const [files, setFiles] = useState<File[]>([]);
   const ideaDraftKey = activeProject ? `reno_draft_idea_${activeProject.id}` : "";
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (force = false) => {
     if (!activeProject) return;
     const pid = activeProject.id;
     const [iRes, rRes, tRes] = await Promise.all([
-      api.get<RenovationIdea[]>(`/api/projects/${pid}/ideas`),
-      api.get<Room[]>(`/api/projects/${pid}/rooms`),
-      api.get<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`),
+      cachedGet<RenovationIdea[]>(`/api/projects/${pid}/ideas`, { force }),
+      cachedGet<Room[]>(`/api/projects/${pid}/rooms`, { force }),
+      cachedGet<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`, { force }),
     ]);
     setIdeas(iRes);
     setRooms(rRes);
     setTasks(tRes.tasks);
   }, [activeProject]);
+
+  const refreshData = useCallback(async () => {
+    invalidateCache();
+    await loadData(true);
+  }, [loadData]);
 
   useEffect(() => {
     loadData();
@@ -186,7 +192,7 @@ export default function IdeasPage() {
       }
       setShowForm(false);
       resetForm();
-      await loadData();
+      await refreshData();
       notify(editingId !== null ? "巧思已更新" : "新巧思已收藏", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "保存巧思失败", "error");
@@ -198,7 +204,7 @@ export default function IdeasPage() {
   const handleStatusChange = async (id: number, status: string) => {
     try {
       await api.patch(`/api/ideas/${id}`, { status });
-      await loadData();
+      await refreshData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新状态失败", "error");
     }
@@ -210,7 +216,7 @@ export default function IdeasPage() {
       const res = await api.post<{ task_title: string }>(`/api/ideas/${idea.id}/apply-to-task`);
       setActionMsg(`已将「${idea.title}」写入工序【${res.task_title}】施工交底并标记落地！`);
       setTimeout(() => setActionMsg(""), 3500);
-      await loadData();
+      await refreshData();
     } catch (err) {
       const msg = (err as Error).message;
       setActionMsg(msg);
@@ -225,7 +231,7 @@ export default function IdeasPage() {
       confirmLabel: "确认删除",
       onConfirm: async () => {
         await api.delete(`/api/ideas/${idea.id}`);
-        await loadData();
+        await refreshData();
         notify("巧思已删除", "success");
       },
     });

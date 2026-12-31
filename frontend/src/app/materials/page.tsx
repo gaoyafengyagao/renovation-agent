@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CheckCircle2, Download, Edit3, Plus, Search, Trash2, X } from "lucide-react";
 import { useProject } from "@/components/AppShell";
 import { api } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import { AttachmentChips, EntityAttachmentBar } from "@/components/AttachmentDropzone";
 import { AttachmentPreviewModal, type PreviewTarget } from "@/components/AttachmentPreviewModal";
 import type { MaterialPriceItem, MaterialsResponse, Room } from "@/lib/types";
@@ -40,16 +41,21 @@ export default function MaterialsPage() {
     notes: "",
   });
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (force = false) => {
     if (!activeProject) return;
     const pid = activeProject.id;
     const [mRes, rRes] = await Promise.all([
-      api.get<MaterialsResponse>(`/api/projects/${pid}/materials`),
-      api.get<Room[]>(`/api/projects/${pid}/rooms`),
+      cachedGet<MaterialsResponse>(`/api/projects/${pid}/materials`, { force }),
+      cachedGet<Room[]>(`/api/projects/${pid}/rooms`, { force }),
     ]);
     setData(mRes);
     setRooms(rRes);
   }, [activeProject]);
+
+  const refreshData = useCallback(async () => {
+    invalidateCache();
+    await loadData(true);
+  }, [loadData]);
 
   useEffect(() => {
     loadData();
@@ -120,7 +126,7 @@ export default function MaterialsPage() {
       }
       setShowForm(false);
       resetForm();
-      await loadData();
+      await refreshData();
       notify(editingId ? "材料记录已更新" : "材料报价已登记", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "保存材料失败", "error");
@@ -130,7 +136,7 @@ export default function MaterialsPage() {
   const handleQuickStatus = async (item: MaterialPriceItem, status: string) => {
     try {
       await api.patch(`/api/materials/${item.id}`, { status });
-      await loadData();
+      await refreshData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新状态失败", "error");
     }
@@ -139,7 +145,7 @@ export default function MaterialsPage() {
   const handleSelectWinner = async (id: number) => {
     try {
       await api.post(`/api/materials/${id}/select`);
-      await loadData();
+      await refreshData();
       notify("已选定中标方案并淘汰同组比价项", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "选定方案失败", "error");
@@ -153,7 +159,7 @@ export default function MaterialsPage() {
       confirmLabel: "确认删除",
       onConfirm: async () => {
         await api.delete(`/api/materials/${item.id}`);
-        await loadData();
+        await refreshData();
         notify("材料记录已删除", "success");
       },
     });
@@ -295,7 +301,7 @@ export default function MaterialsPage() {
       <div className="hidden md:block sci-panel rounded-2xl overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead>
-            <tr className="border-b border-cyan-500/20 text-xs text-cyan-200/80 bg-cyan-950/30">
+            <tr className="border-b border-cyan-500/20 text-xs sci-thead">
               <th className="py-3 px-4">分类</th>
               <th className="py-3 px-3">材料/设备及规格</th>
               <th className="py-3 px-3">单价 × 数量</th>
@@ -443,7 +449,7 @@ export default function MaterialsPage() {
               entityId={it.id}
               attachments={it.attachments}
               canDelete={isOwner}
-              onChanged={loadData}
+              onChanged={refreshData}
               onPreview={setPreviewTarget}
               notify={notify}
             />
@@ -676,7 +682,7 @@ export default function MaterialsPage() {
                   entityId={editingId}
                   attachments={data?.items.find((x) => x.id === editingId)?.attachments}
                   canDelete={isOwner}
-                  onChanged={loadData}
+                  onChanged={refreshData}
                   onPreview={setPreviewTarget}
                   notify={notify}
                 />

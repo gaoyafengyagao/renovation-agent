@@ -7,7 +7,7 @@ from ..models import MaterialPriceItem, SmartHomeDevice, SmartHomePlan
 from ..schemas import MaterialPriceCreate, MaterialPriceOut, MaterialPriceUpdate
 from ..services.auth import require_owner
 from ..services.finance_rollup import normalize_category, summarize_materials
-from ..services.smart_home_sync import sync_material_back_to_smart
+from ..services.smart_home_sync import sync_material_back_to_appliance, sync_material_back_to_smart
 
 router = APIRouter(prefix="/api", tags=["materials"])
 
@@ -56,6 +56,7 @@ def update_material(item_id: int, payload: MaterialPriceUpdate, db: Session = De
     elif explicit_total == 0 and (item.quantity * item.unit_price + item.extra_fee) > 0:
         item.total_price = _compute_total(item.quantity, item.unit_price, item.extra_fee, None)
     sync_material_back_to_smart(db, item)
+    sync_material_back_to_appliance(db, item)
     db.commit()
     db.refresh(item)
     return item
@@ -71,6 +72,7 @@ def select_winning_quote(item_id: int, db: Session = Depends(get_db)):
     if item.status in ("比价中", "已淘汰"):
         item.status = "已定未付"
     sync_material_back_to_smart(db, item)
+    sync_material_back_to_appliance(db, item)
 
     eliminated_ids: list[int] = []
     group = (item.compare_group or "").strip()
@@ -90,6 +92,7 @@ def select_winning_quote(item_id: int, db: Session = Depends(get_db)):
             if normalize_category(sib.category) == target_cat:
                 sib.status = "已淘汰"
                 sync_material_back_to_smart(db, sib)
+                sync_material_back_to_appliance(db, sib)
                 eliminated_ids.append(sib.id)
 
     db.commit()

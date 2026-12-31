@@ -33,6 +33,7 @@ import {
   type PlanFormState,
 } from "@/components/SmartHomeModals";
 import { api, compressImageIfNeeded, isImageFile, withBasePath } from "@/lib/api";
+import { cachedGet, invalidateCache } from "@/lib/cache";
 import type {
   AttachmentMeta,
   Room,
@@ -123,18 +124,23 @@ export default function SmartHomePage() {
   const [deviceFiles, setDeviceFiles] = useState<File[]>([]);
   const [savingDevice, setSavingDevice] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (force = false) => {
     if (!activeProject) return;
     const pid = activeProject.id;
     const [shRes, rRes, tRes] = await Promise.all([
-      api.get<SmartHomeOverview>(`/api/projects/${pid}/smart-home`),
-      api.get<Room[]>(`/api/projects/${pid}/rooms`),
-      api.get<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`),
+      cachedGet<SmartHomeOverview>(`/api/projects/${pid}/smart-home`, { force }),
+      cachedGet<Room[]>(`/api/projects/${pid}/rooms`, { force }),
+      cachedGet<{ tasks: Task[] }>(`/api/projects/${pid}/tasks`, { force }),
     ]);
     setData(shRes);
     setRooms(rRes);
     setTasks(tRes.tasks);
   }, [activeProject]);
+
+  const refreshData = useCallback(async () => {
+    invalidateCache();
+    await loadData(true);
+  }, [loadData]);
 
   useEffect(() => {
     loadData();
@@ -231,7 +237,7 @@ export default function SmartHomePage() {
         await api.upload(`/api/projects/${activeProject.id}/smart-home/plans`, fd);
       }
       setShowPlanModal(false);
-      await loadData();
+      await refreshData();
       notify(editingPlanId !== null ? "智能方案已更新并同步费用" : "全屋智能设计方案已保存", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "保存方案失败", "error");
@@ -243,7 +249,7 @@ export default function SmartHomePage() {
   const handlePlanStatus = async (planId: number, status: string) => {
     try {
       await api.patch(`/api/smart-home/plans/${planId}`, { status });
-      await loadData();
+      await refreshData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新方案状态失败", "error");
     }
@@ -252,7 +258,7 @@ export default function SmartHomePage() {
   const handleApplyPlanToTask = async (plan: SmartHomePlan) => {
     try {
       const res = await api.post<{ task_title: string }>(`/api/smart-home/plans/${plan.id}/apply-to-task`);
-      await loadData();
+      await refreshData();
       notify(`已将智能预留要点同步至【${res.task_title}】施工交底！`, "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "写入交底失败", "error");
@@ -267,7 +273,7 @@ export default function SmartHomePage() {
       danger: true,
       onConfirm: async () => {
         await api.delete(`/api/smart-home/plans/${plan.id}`);
-        await loadData();
+        await refreshData();
         notify("智能方案已删除，费用已同步更新", "success");
       },
     });
@@ -384,7 +390,7 @@ export default function SmartHomePage() {
         await api.upload(`/api/projects/${activeProject.id}/smart-home/devices`, fd);
       }
       setShowDeviceModal(false);
-      await loadData();
+      await refreshData();
       notify(
         editingDeviceId !== null ? "设备信息已更新并同步装修费用" : "智能设备已录入并同步至装修总费用",
         "success"
@@ -399,7 +405,7 @@ export default function SmartHomePage() {
   const handleDeviceStatus = async (dev: SmartHomeDevice, status: string) => {
     try {
       await api.patch(`/api/smart-home/devices/${dev.id}`, { status });
-      await loadData();
+      await refreshData();
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新状态失败", "error");
     }
@@ -411,7 +417,7 @@ export default function SmartHomePage() {
         status: "已结清",
         paid_amount: dev.total_price,
       });
-      await loadData();
+      await refreshData();
       notify(`「${dev.name}」已标记付清 ¥${dev.total_price.toLocaleString()} 并同步总账`, "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "标记结清失败", "error");
@@ -421,7 +427,7 @@ export default function SmartHomePage() {
   const handleSelectWinningDevice = async (devId: number) => {
     try {
       await api.post(`/api/smart-home/devices/${devId}/select`);
-      await loadData();
+      await refreshData();
       notify("已锁定此设备方案并自动淘汰同组其他比价候选", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "选定失败", "error");
@@ -436,7 +442,7 @@ export default function SmartHomePage() {
       danger: true,
       onConfirm: async () => {
         await api.delete(`/api/smart-home/devices/${dev.id}`);
-        await loadData();
+        await refreshData();
         notify("设备已删除，总费用已实时重算", "success");
       },
     });
@@ -451,7 +457,7 @@ export default function SmartHomePage() {
         `/api/projects/${activeProject.id}/smart-home/presets`,
         { preset_key: presetKey }
       );
-      await loadData();
+      await refreshData();
       notify(`已导入智能方案与 ${res.created_devices_count} 项典型设备，并同步至装修预算！`, "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "导入参考模板失败", "error");

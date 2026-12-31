@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import SessionLocal, get_db, init_db
-from .models import Project, RectificationIssue, ShareLink
+from .models import DesignDocument, Project, RectificationIssue, RenovationIdea, ShareLink, Task
 from .routers import appliances, attachments, auth, budget, documents, hidden_works, ideas, inspections, materials, notifications, projects, smart_home, tasks
 from .services.auth import (
     extract_bearer_or_cookie,
@@ -86,6 +86,7 @@ app.add_middleware(
 def serve_uploaded_file(
     file_path: str,
     share_token: str | None = Query(default=None),
+    passcode: str = Query(default=""),
     download: bool = Query(default=False),
     name: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
@@ -105,19 +106,54 @@ def serve_uploaded_file(
             if share_token:
                 link = db.query(ShareLink).filter(ShareLink.token == share_token).first()
                 now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-                if link and link.expires_at >= now_utc:
-                    q = db.query(RectificationIssue).filter(RectificationIssue.project_id == link.project_id)
-                    if link.room_id is not None:
-                        q = q.filter(RectificationIssue.room_id == link.room_id)
-                    if link.task_id is not None:
-                        q = q.filter(RectificationIssue.task_id == link.task_id)
-                    issues = q.all()
-                    for issue in issues:
-                        att_urls = [a.get("url") for a in (issue.attachments or []) if isinstance(a, dict)]
-                        urls = list(issue.before_images or []) + list(issue.verify_images or []) + att_urls
-                        if raw_url in urls:
-                            allowed_by_share = True
-                            break
+                passcode_ok = True
+                if link and link.passcode_hash:
+                    from .routers.notifications import _hash_share_passcode
+                    import hmac as _hmac
+                    provided = _hash_share_passcode(passcode)
+                    passcode_ok = bool(provided and _hmac.compare_digest(provided, link.passcode_hash))
+                if link and link.expires_at >= now_utc and passcode_ok:
+                    if link.scope_type == "task_brief":
+                        tq = db.query(Task).filter(Task.project_id == link.project_id)
+                        if link.task_id is not None:
+                            tq = tq.filter(Task.id == link.task_id)
+                        tasks_list = tq.all()
+                        t_ids = [t.id for t in tasks_list]
+                        for t in tasks_list:
+                            if any(isinstance(a, dict) and a.get("url") == raw_url for a in (t.attachments or [])):
+                                allowed_by_share = True
+                                break
+                        if not allowed_by_share and t_ids:
+                            for idea in db.query(RenovationIdea).filter(RenovationIdea.linked_task_id.in_(t_ids)).all():
+                                urls = list(idea.image_urls or []) + [
+                                    a.get("url") for a in (idea.attachments or []) if isinstance(a, dict)
+                                ]
+                                if raw_url in urls:
+                                    allowed_by_share = True
+                                    break
+                        if not allowed_by_share:
+                            dq = db.query(DesignDocument).filter(DesignDocument.project_id == link.project_id)
+                            if link.room_id is not None:
+                                dq = dq.filter((DesignDocument.room_id == link.room_id) | (DesignDocument.room_id.is_(None)))
+                            for d in dq.all():
+                                urls = [d.file_url] + [
+                                    a.get("url") for a in (d.attachments or []) if isinstance(a, dict)
+                                ]
+                                if raw_url in urls:
+                                    allowed_by_share = True
+                                    break
+                    else:
+                        q = db.query(RectificationIssue).filter(RectificationIssue.project_id == link.project_id)
+                        if link.room_id is not None:
+                            q = q.filter(RectificationIssue.room_id == link.room_id)
+                        if link.task_id is not None:
+                            q = q.filter(RectificationIssue.task_id == link.task_id)
+                        for issue in q.all():
+                            att_urls = [a.get("url") for a in (issue.attachments or []) if isinstance(a, dict)]
+                            urls = list(issue.before_images or []) + list(issue.verify_images or []) + att_urls
+                            if raw_url in urls:
+                                allowed_by_share = True
+                                break
             if not allowed_by_share:
                 raise HTTPException(status_code=401, detail="需要家庭访问口令或有效分享链接才能查看文件")
 

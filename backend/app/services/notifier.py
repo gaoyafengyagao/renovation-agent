@@ -22,36 +22,57 @@ def _is_forbidden_ip(ip_str: str) -> bool:
         return True
 
 
-def is_safe_webhook_url(url: str) -> bool:
-    """Validate webhook URL against SSRF (HTTPS only, reject local/private hosts)."""
+def _is_metadata_ip(ip_str: str) -> bool:
     try:
-        parsed = urlparse(url.strip())
+        ip_obj = ipaddress.ip_address(ip_str)
+        return ip_obj.is_link_local or ip_str.startswith("169.254.")
+    except ValueError:
+        return True
+
+
+def is_safe_outbound_url(url: str, *, allow_local: bool = False, require_https: bool = False) -> bool:
+    """Validate outbound URL against SSRF (always blocks link-local metadata; blocks private/loopback unless allow_local)."""
+    try:
+        parsed = urlparse((url or "").strip())
     except Exception:
         return False
-    if parsed.scheme != "https" or not parsed.netloc or not parsed.hostname:
+    allowed_schemes = ("https",) if require_https else ("https", "http")
+    if parsed.scheme not in allowed_schemes or not parsed.netloc or not parsed.hostname:
         return False
     host = parsed.hostname.lower()
-    if host in ("localhost",) or host.endswith(".local") or host.endswith(".internal"):
+    if host in ("metadata.google.internal", "169.254.169.254"):
+        return False
+    if not allow_local and (host in ("localhost",) or host.endswith(".local") or host.endswith(".internal")):
         return False
 
-    # Reject IP literals pointing to private/loopback/link-local ranges
     try:
         ipaddress.ip_address(host)
-        return not _is_forbidden_ip(host)
+        if _is_metadata_ip(host):
+            return False
+        if not allow_local and _is_forbidden_ip(host):
+            return False
+        return True
     except ValueError:
         pass
 
-    # If DNS resolves, reject any resolved private/internal address
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+        default_port = 443 if parsed.scheme == "https" else 80
+        infos = socket.getaddrinfo(host, parsed.port or default_port, proto=socket.IPPROTO_TCP)
         for info in infos:
             addr = info[4][0]
-            if _is_forbidden_ip(addr):
+            if _is_metadata_ip(addr):
+                return False
+            if not allow_local and _is_forbidden_ip(addr):
                 return False
     except socket.gaierror:
         # DNS may be unavailable in offline/test environments; allow httpx to fail or be mocked
         pass
     return True
+
+
+def is_safe_webhook_url(url: str) -> bool:
+    """Validate webhook URL against SSRF (HTTPS only, reject local/private hosts)."""
+    return is_safe_outbound_url(url, allow_local=False, require_https=True)
 
 
 def dispatch_webhook(webhook_config: dict, title: str, body: str) -> list[str]:

@@ -35,6 +35,7 @@ class ProjectCreate(BaseModel):
         "has_custom_cabinets": True,
         "has_balcony_window": True,
     })
+    elevator_dimensions: dict = Field(default_factory=dict)
 
 
 class ProjectUpdate(BaseModel):
@@ -47,6 +48,7 @@ class ProjectUpdate(BaseModel):
     start_date: date | None = None
     total_budget: float | None = None
     config_flags: dict | None = None
+    elevator_dimensions: dict | None = None
     ai_config: dict | None = None
     webhook_config: dict | None = None
 
@@ -62,9 +64,15 @@ class ProjectOut(ORMModel):
     start_date: date
     total_budget: float
     config_flags: dict
+    elevator_dimensions: dict = Field(default_factory=dict)
     ai_config: dict
     webhook_config: dict
     created_at: datetime
+
+    @field_validator("elevator_dimensions", mode="before")
+    @classmethod
+    def _coerce_elevator_dims(cls, v):
+        return v or {}
 
 
 class RoomCreate(BaseModel):
@@ -102,6 +110,8 @@ class TaskCreate(BaseModel):
     acceptance_checklist: list = Field(default_factory=list)
     required_photos: list = Field(default_factory=list)
     requires_hidden_archive: bool = False
+    predecessor_ids: list[int] = Field(default_factory=list)
+    buffer_days: int = 0
 
 
 class TaskUpdate(BaseModel):
@@ -118,6 +128,9 @@ class TaskUpdate(BaseModel):
     materials_spec: list | None = None
     construction_notes: str | None = None
     acceptance_checklist: list | None = None
+    required_photos: list | None = None
+    requires_hidden_archive: bool | None = None
+    predecessor_ids: list[int] | None = None
     attachments: list[dict] | None = None
 
 
@@ -240,10 +253,14 @@ class RectificationCreate(BaseModel):
 
 
 class RectificationUpdate(BaseModel):
+    title: str | None = None
+    room_id: int | None = None
+    task_id: int | None = None
     status: str | None = None
     severity: str | None = None
     description: str | None = None
     suggestion: str | None = None
+    due_date: date | None = None
     verify_images: list | None = None
     attachments: list[dict] | None = None
 
@@ -291,6 +308,16 @@ class HiddenWorkQuery(BaseModel):
     question: str
 
 
+class HiddenWorkUpdate(BaseModel):
+    room_id: int | None = None
+    stage: str | None = None
+    wall_orientation: str | None = None
+    title: str | None = None
+    notes: str | None = None
+    tags: list[str] | None = None
+    attachments: list[dict] | None = None
+
+
 # --- Budget & Payment & Quote ---
 class BudgetItemCreate(BaseModel):
     category: str = "主材"
@@ -325,6 +352,20 @@ class BudgetItemOut(ORMModel):
     created_at: datetime
 
 
+class PaymentMilestoneCreate(BaseModel):
+    title: str
+    amount: float = 0.0
+    linked_task_id: int | None = None
+
+
+class PaymentMilestoneUpdate(BaseModel):
+    title: str | None = None
+    amount: float | None = None
+    linked_task_id: int | None = None
+    status: str | None = None
+    paid_at: date | None = None
+
+
 class PaymentMilestoneOut(ORMModel):
     id: int
     project_id: int
@@ -354,6 +395,13 @@ class KnowledgeDocCreate(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
+class KnowledgeDocUpdate(BaseModel):
+    category: str | None = None
+    title: str | None = None
+    content: str | None = None
+    keywords: list[str] | None = None
+
+
 class KnowledgeDocOut(ORMModel):
     id: int
     project_id: int | None
@@ -370,9 +418,15 @@ class NotificationOut(ORMModel):
     severity: str
     title: str
     body: str
+    target_url: str = ""
     is_read: bool
     sent_channels: list
     created_at: datetime
+
+    @field_validator("target_url", mode="before")
+    @classmethod
+    def _coerce_target_url(cls, v):
+        return v or ""
 
 
 class ShareLinkCreate(BaseModel):
@@ -381,6 +435,8 @@ class ShareLinkCreate(BaseModel):
     room_id: int | None = None
     task_id: int | None = None
     valid_days: int = 7
+    allow_contractor_upload: bool = True
+    passcode: str = ""
 
 
 class ShareLinkOut(ORMModel):
@@ -391,8 +447,21 @@ class ShareLinkOut(ORMModel):
     token: str
     title: str
     scope_type: str
+    allow_contractor_upload: bool = True
+    has_passcode: bool = False
+    upload_count: int = 0
     expires_at: datetime
     created_at: datetime
+
+    @field_validator("allow_contractor_upload", mode="before")
+    @classmethod
+    def _coerce_allow_upload(cls, v):
+        return True if v is None else bool(v)
+
+    @field_validator("upload_count", mode="before")
+    @classmethod
+    def _coerce_upload_count(cls, v):
+        return int(v or 0)
 
 
 # --- Design Documents & Material Pricing ---

@@ -3,30 +3,36 @@ def check_appliance_dimensions(
     appliance_dims: dict,
     room_name: str,
     room_dims: dict,
+    project_dims: dict | None = None,
 ) -> dict:
-    """Deterministic validation of appliance/furniture dimensions against room & transport limits."""
+    """Deterministic validation of appliance/furniture dimensions, power & transport limits."""
     checks: list[dict] = []
     overall = "pass"
+    proj_dims = project_dims or {}
 
     w = _num(appliance_dims.get("width_mm"))
     d = _num(appliance_dims.get("depth_mm"))
     h = _num(appliance_dims.get("height_mm"))
     clear_side = _num(appliance_dims.get("clearance_side_mm")) or 0
     clear_back = _num(appliance_dims.get("clearance_back_mm")) or 0
+    clear_top = _num(appliance_dims.get("clearance_top_mm")) or 0
+    power_watt = _num(appliance_dims.get("power_watt"))
+    item_pit = _num(appliance_dims.get("pit_distance_mm"))
 
     slot_w = _num(room_dims.get("slot_width_mm")) or _num(room_dims.get("width_mm"))
     slot_d = _num(room_dims.get("slot_depth_mm")) or _num(room_dims.get("length_mm"))
     slot_h = _num(room_dims.get("ceiling_height_mm")) or _num(room_dims.get("height_mm"))
     door_w = _num(room_dims.get("door_width_mm"))
     door_h = _num(room_dims.get("door_height_mm"))
-    elev_w = _num(room_dims.get("elevator_width_mm"))
-    elev_d = _num(room_dims.get("elevator_depth_mm"))
-    elev_h = _num(room_dims.get("elevator_height_mm"))
+    elev_w = _num(room_dims.get("elevator_width_mm")) or _num(proj_dims.get("elevator_width_mm"))
+    elev_d = _num(room_dims.get("elevator_depth_mm")) or _num(proj_dims.get("elevator_depth_mm"))
+    elev_h = _num(room_dims.get("elevator_height_mm")) or _num(proj_dims.get("elevator_height_mm"))
+    room_pit = _num(room_dims.get("pit_distance_mm"))
 
-    if not any([w, d, h]):
+    if not any([w, d, h, power_watt, item_pit]):
         return {
             "status": "unknown",
-            "summary": "尚未填写商品长宽高参数，建议定型号前补充核对。",
+            "summary": "尚未填写商品长宽高或功率参数，建议定型号前补充核对。",
             "checks": [],
         }
 
@@ -72,18 +78,49 @@ def check_appliance_dimensions(
             })
 
     if h and slot_h:
-        if h > slot_h:
+        needed_h = h + clear_top
+        if needed_h > slot_h:
             overall = "fail"
             checks.append({
                 "level": "fail",
                 "title": "高度超限",
-                "detail": f"设备高 {h:.0f}mm 大于空间限高 {slot_h:.0f}mm。",
+                "detail": f"设备含顶部余量高 {needed_h:.0f}mm 大于空间限高 {slot_h:.0f}mm。",
             })
         else:
             checks.append({
                 "level": "pass",
                 "title": "高度匹配",
-                "detail": f"设备高 {h:.0f}mm ≤ 限高 {slot_h:.0f}mm。",
+                "detail": f"设备高 {needed_h:.0f}mm ≤ 限高 {slot_h:.0f}mm。",
+            })
+
+    # 1b. Plumbing pit distance & high-power circuit checks
+    if item_pit and room_pit:
+        if abs(item_pit - room_pit) > 15:
+            overall = "fail"
+            checks.append({
+                "level": "fail",
+                "title": "马桶坑距不匹配",
+                "detail": f"所选型号坑距 {item_pit:.0f}mm 与 {room_name} 实测贴砖后坑距 {room_pit:.0f}mm 偏差过大。",
+            })
+        else:
+            checks.append({
+                "level": "pass",
+                "title": "坑距匹配",
+                "detail": f"设备坑距 {item_pit:.0f}mm 匹配实测坑距 {room_pit:.0f}mm。",
+            })
+
+    if power_watt:
+        if power_watt >= 2500:
+            checks.append({
+                "level": "warning" if overall == "pass" else overall,
+                "title": "大功率专线提醒",
+                "detail": f"功率 {power_watt:.0f}W ≥ 2500W，水电交底需确认预留 4mm² 铜芯专线及 16A 插座/空开。",
+            })
+        else:
+            checks.append({
+                "level": "pass",
+                "title": "常规电路功率",
+                "detail": f"功率 {power_watt:.0f}W，常规 2.5mm² 回路与 10A 插座可满足。",
             })
 
     # 2. Doorway check (item can be rotated through doorway using min two dimensions)

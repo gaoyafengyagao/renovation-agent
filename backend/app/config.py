@@ -13,11 +13,13 @@ class Settings(BaseSettings):
     upload_dir: Path = UPLOAD_DIR
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
-    # Auth & daily push scheduler
+    # Auth, security & daily push scheduler
     app_access_passcode: str = ""
     auth_secret: str = ""
     daily_alert_hour: int = 9
     daily_alert_minute: int = 0
+    allow_local_ai_base_url: bool = False
+    max_upload_size_mb: int = 30
 
     # Default AI configuration (can be overridden per project in Settings UI)
     ai_provider: str = "demo"  # "gemini" | "openai_compatible" | "demo"

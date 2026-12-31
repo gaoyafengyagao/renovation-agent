@@ -2,7 +2,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import ApplianceItem, MaterialPriceItem, Room
+from ..models import ApplianceItem, MaterialPriceItem, Project, Room
 from ..schemas import ApplianceCreate, ApplianceOut, ApplianceUpdate, MaterialPriceOut
 from ..services.auth import require_owner
 from ..services.dag_engine import evaluate_alerts_and_milestones, recalculate_schedule
@@ -13,11 +13,13 @@ router = APIRouter(prefix="/api", tags=["appliances"])
 
 def _run_dim_check(db: Session, item: ApplianceItem) -> None:
     room = db.query(Room).filter(Room.id == item.room_id).first() if item.room_id else None
+    project = db.query(Project).filter(Project.id == item.project_id).first()
     item.dimension_check_result = check_appliance_dimensions(
         item.name,
         item.dimensions or {},
         room.name if room else "未指定房间",
         room.dimensions if room else {},
+        project.elevator_dimensions if project else {},
     )
 
 

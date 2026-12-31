@@ -16,7 +16,7 @@ from ..models import (
     Task,
 )
 from ..services.auth import require_owner
-from ..services.storage import save_upload_attachment, split_and_save_files
+from ..services.storage import delete_unreferenced_upload_urls, save_upload_attachment, split_and_save_files
 
 router = APIRouter(prefix="/api", tags=["attachments"])
 
@@ -105,6 +105,7 @@ def remove_entity_attachment(
         obj.image_urls = [u for u in existing_imgs if u != url]
 
     db.commit()
+    delete_unreferenced_upload_urls(db, [url])
     db.refresh(obj)
     return {
         "image_urls": list(getattr(obj, "image_urls", None) or []),

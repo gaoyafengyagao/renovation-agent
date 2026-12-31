@@ -685,3 +685,170 @@ def seed_project_template(db: Session, project: Project) -> None:
     db.commit()
     recalculate_schedule(db, project.id)
     evaluate_alerts_and_milestones(db, project.id)
+
+
+FLAG_TO_TASK_CODES: dict[str, list[str]] = {
+    "has_custom_cabinets": ["cabinet_first_measure", "cabinet_final_measure", "custom_cabinet_install"],
+    "has_balcony_window": ["balcony_window_measure", "balcony_window_install"],
+    "has_floor_heating": ["floor_heating"],
+}
+
+
+def reconcile_project_config_flags(db: Session, project: Project) -> dict:
+    """Reconcile existing project tasks when config_flags change after initialization."""
+    flags = project.config_flags or {}
+    has_ac_or_fresh = bool(flags.get("has_central_ac", False) or flags.get("has_fresh_air", False))
+    desired_by_code: dict[str, bool] = {"ac_freshair_rough": has_ac_or_fresh}
+    for flag_key, codes in FLAG_TO_TASK_CODES.items():
+        enabled = bool(flags.get(flag_key, flag_key in ("has_custom_cabinets", "has_balcony_window")))
+        for c in codes:
+            desired_by_code[c] = enabled
+
+    existing_tasks = db.query(Task).filter(Task.project_id == project.id).all()
+    by_code = {t.code: t for t in existing_tasks}
+    toggled = 0
+
+    OPTIONAL_INSERT_SPECS: dict[str, dict] = {
+        "ac_freshair_rough": {
+            "stage": "水电改造",
+            "title": "中央空调/新风系统定位打孔与吊装",
+            "duration": 3,
+            "order_index": 6,
+            "design": "在水电封槽前完成风管机/中央空调内机吊装与冷凝水管铺设。",
+            "materials": ["铜管保温棉", "减震吊杆", "冷凝水管"],
+            "cautions": "出风口/检修口不可被后期衣柜或灯槽遮挡；铜管需保压测试。",
+            "checklist": [
+                {"item": "内机水平度及防震减噪到位", "standard": "双螺母锁紧", "checked": False},
+                {"item": "冷媒管保压测试", "standard": "4.0MPa 保压24h不掉压", "checked": False},
+            ],
+            "preds": ["demolition", "appliance_plan"],
+            "succs": ["mep_construction"],
+        },
+        "floor_heating": {
+            "stage": "防水工程",
+            "title": "地暖盘管铺设与回填找平",
+            "duration": 4,
+            "order_index": 10,
+            "design": "水电验收合格后进行地暖反射膜、盘管铺设及豆石混凝土回填。",
+            "materials": ["PE-RT/PEX地暖管", "保温板/反射膜", "分集水器"],
+            "cautions": "注意回填完成面标高，提前给木门、入户门、无踢脚线墙面留出高度余量。",
+            "checklist": [
+                {"item": "地暖保压测试", "standard": "0.6MPa 保压24h不掉压", "checked": False},
+                {"item": "回填表面平整无空鼓起砂", "standard": "误差≤3mm", "checked": False},
+            ],
+            "preds": ["mep_acceptance"],
+            "succs": ["waterproofing"],
+        },
+        "cabinet_first_measure": {
+            "stage": "量房设计",
+            "title": "橱柜与全屋定制初测及水电图输出",
+            "duration": 3,
+            "order_index": 3,
+            "design": "橱柜设计师上门初测，出具厨房水电点位图（电位/水位/止逆阀高度）。",
+            "materials": ["橱柜水电点位图"],
+            "cautions": "厨房强电插座尽量避开水槽正下方及燃气管道附近（间距≥30cm）。",
+            "checklist": [{"item": "厨房水电点位图交付工长", "standard": "标明距地高度与间距", "checked": False}],
+            "preds": ["appliance_plan"],
+            "succs": ["mep_briefing"],
+        },
+        "cabinet_final_measure": {
+            "stage": "瓦工铺贴",
+            "title": "全屋定制与橱柜、木门最终复尺",
+            "duration": 2,
+            "order_index": 14,
+            "design": "瓦工贴砖完成且地面标高确定后，约定制设计师、木门商家上门最终复尺下单生产。",
+            "materials": ["复尺确认单", "定制花色/五金确认"],
+            "cautions": "定制生产周期通常30-45天，复尺越早下单越不耽误后期入住！",
+            "checklist": [{"item": "厨房贴砖后橱柜复尺下单", "standard": "确认台面厚度与电器开孔", "checked": False}],
+            "preds": ["tiling"],
+            "succs": ["custom_cabinet_install"],
+        },
+        "custom_cabinet_install": {
+            "stage": "主材定制安装",
+            "title": "橱柜、全屋定制柜体及台面安装",
+            "duration": 4,
+            "order_index": 19,
+            "design": "橱柜、衣柜、浴室柜进场组装与台面安装（含嵌入式电器复核）。",
+            "materials": ["环保板材柜体", "五金铰链拉篮", "石英石/岩板台面"],
+            "cautions": "现场盯着开孔位置（烟管孔、燃气孔、台盆孔），安装后及时检查墙体地面有无磕碰。",
+            "checklist": [{"item": "柜门缝隙均匀、铰链阻尼顺畅", "standard": "门缝≤2mm", "checked": False}],
+            "preds": ["flooring_doors", "cabinet_final_measure"],
+            "succs": ["lights_sanitary_install"],
+        },
+        "balcony_window_measure": {
+            "stage": "拆改砌筑",
+            "title": "封阳台封窗精准复尺与型材下单",
+            "duration": 2,
+            "order_index": 5,
+            "design": "核对断桥铝型材系列、壁厚(≥1.8mm)、玻璃配置、立柱加强与窗帘盒避让尺寸。",
+            "materials": ["封窗深化图纸"],
+            "cautions": "拆改完成后即可下单，以免卡住瓦工阳台贴砖进度。",
+            "checklist": [{"item": "型材壁厚、隔热条与玻璃配置写入合同", "standard": "壁厚≥1.8mm", "checked": False}],
+            "preds": ["demolition"],
+            "succs": ["balcony_window_install"],
+        },
+        "balcony_window_install": {
+            "stage": "防水工程",
+            "title": "封阳台封窗安装与淋水防渗验收",
+            "duration": 2,
+            "order_index": 12,
+            "design": "在瓦工贴砖前完成外窗框固定、发泡胶填充、外侧耐候密封胶及加强立柱安装。",
+            "materials": ["断桥铝窗框及玻璃", "室外耐候密封胶"],
+            "cautions": "必须在贴阳台墙砖前装窗；室外严禁用普通室内玻璃胶。",
+            "checklist": [{"item": "高压淋水试验检查渗漏", "standard": "持续淋水30分钟内侧无渗水", "checked": False}],
+            "preds": ["balcony_window_measure", "waterproofing"],
+            "succs": ["tiling"],
+        },
+    }
+
+    existing_deps = {
+        (d.predecessor_id, d.successor_id)
+        for d in db.query(TaskDependency).filter(TaskDependency.project_id == project.id).all()
+    }
+
+    for code, should_enable in desired_by_code.items():
+        if code in by_code:
+            t = by_code[code]
+            if not should_enable and t.status in ("pending", "ready"):
+                t.status = "skipped"
+                toggled += 1
+            elif should_enable and t.status == "skipped":
+                t.status = "pending"
+                toggled += 1
+        elif should_enable and code in OPTIONAL_INSERT_SPECS:
+            sp = OPTIONAL_INSERT_SPECS[code]
+            new_t = Task(
+                project_id=project.id,
+                code=code,
+                stage=sp["stage"],
+                title=sp["title"],
+                status="pending",
+                order_index=sp["order_index"],
+                duration_days=sp["duration"],
+                design_notes=sp["design"],
+                materials_spec=sp["materials"],
+                construction_notes=sp["cautions"],
+                acceptance_checklist=sp["checklist"],
+            )
+            db.add(new_t)
+            db.flush()
+            by_code[code] = new_t
+            toggled += 1
+
+    # Wire missing edges for newly added tasks
+    for code, should_enable in desired_by_code.items():
+        if should_enable and code in by_code and code in OPTIONAL_INSERT_SPECS:
+            cur_t = by_code[code]
+            sp = OPTIONAL_INSERT_SPECS[code]
+            for p_code in sp["preds"]:
+                if p_code in by_code and (by_code[p_code].id, cur_t.id) not in existing_deps:
+                    buf = 10 if (p_code == "balcony_window_measure" and code == "balcony_window_install") else 0
+                    db.add(TaskDependency(project_id=project.id, predecessor_id=by_code[p_code].id, successor_id=cur_t.id, buffer_days=buf))
+                    existing_deps.add((by_code[p_code].id, cur_t.id))
+            for s_code in sp["succs"]:
+                if s_code in by_code and (cur_t.id, by_code[s_code].id) not in existing_deps:
+                    db.add(TaskDependency(project_id=project.id, predecessor_id=cur_t.id, successor_id=by_code[s_code].id, buffer_days=0))
+                    existing_deps.add((cur_t.id, by_code[s_code].id))
+
+    db.commit()
+    return {"toggled": toggled}

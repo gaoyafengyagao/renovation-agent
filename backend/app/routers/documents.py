@@ -6,7 +6,7 @@ from ..database import get_db
 from ..models import DesignDocument
 from ..schemas import DesignDocumentOut, DesignDocumentUpdate
 from ..services.auth import require_owner
-from ..services.storage import save_upload_attachment
+from ..services.storage import delete_unreferenced_upload_urls, save_upload_attachment
 
 router = APIRouter(prefix="/api", tags=["documents"])
 
@@ -97,6 +97,10 @@ def delete_document(
     doc = db.query(DesignDocument).filter(DesignDocument.id == doc_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
+    candidates = [doc.file_url] + [
+        a.get("url", "") for a in (doc.attachments or []) if isinstance(a, dict)
+    ]
     db.delete(doc)
     db.commit()
+    delete_unreferenced_upload_urls(db, candidates)
     return {"ok": True}

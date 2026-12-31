@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -12,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import AiUsageLog
+from .notifier import is_safe_outbound_url
+from .storage import resolve_upload_path
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +131,13 @@ def sync_provider_models(project_ai_config: dict | None, overrides: dict | None 
     if provider == "openai_compatible":
         key = cfg.get("openai_api_key", "")
         base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+        if not is_safe_outbound_url(base_url, allow_local=settings.allow_local_ai_base_url, require_https=False):
+            return {
+                "provider": provider,
+                "source": "preset",
+                "models": BUILTIN_OPENAI_MODELS,
+                "error": "Base URL 指向受限内网或非法地址，已阻止请求并回退至内置模型列表。",
+            }
         if not key:
             return {
                 "provider": provider,
@@ -262,6 +272,15 @@ def test_ai_connectivity(
         key = cfg.get("openai_api_key", "")
         model = cfg.get("openai_model", "gpt-4o-mini")
         base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+        if not is_safe_outbound_url(base_url, allow_local=settings.allow_local_ai_base_url, require_https=False):
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": 0,
+                "reply": "",
+                "error": "Base URL 指向受限内网或元数据地址（如需连接本机 Ollama 请开启 ALLOW_LOCAL_AI_BASE_URL）",
+            }
         if not key:
             return {
                 "ok": False,
@@ -456,23 +475,17 @@ def _extract_json(text: str) -> dict | None:
     return None
 
 
-def _call_multimodal_json(
+def _send_multimodal_http(
     cfg: dict,
     system_prompt: str,
     user_prompt: str,
     image_paths: list[Path] | None = None,
-    db: Session | None = None,
-    project_id: int | None = None,
-    feature: str = "general",
-) -> tuple[dict | None, str, str]:
+) -> tuple[dict | None, str, str, tuple[str, str, int, int, int] | None]:
+    """Pure network & JSON parsing helper (no SQLAlchemy Session access; safe for asyncio.to_thread)."""
     provider = cfg.get("provider", "demo")
     image_paths = image_paths or []
     fallback_reason = ""
-
-    if provider in ("gemini", "openai_compatible"):
-        quota_msg = _check_quota(db, project_id, cfg)
-        if quota_msg:
-            return None, "demo_fallback", quota_msg
+    usage_tuple: tuple[str, str, int, int, int] | None = None
 
     if provider == "gemini" and cfg.get("gemini_api_key"):
         parts: list[dict] = [{"text": f"{system_prompt}\n\n{user_prompt}"}]
@@ -505,12 +518,12 @@ def _call_multimodal_json(
             p_tok = int(um.get("promptTokenCount") or 0)
             c_tok = int(um.get("candidatesTokenCount") or 0) + int(um.get("thoughtsTokenCount") or 0)
             t_tok = int(um.get("totalTokenCount") or (p_tok + c_tok))
-            _record_usage(db, project_id, feature, "gemini", cfg["gemini_model"], p_tok, c_tok, t_tok)
+            usage_tuple = ("gemini", cfg["gemini_model"], p_tok, c_tok, t_tok)
 
             text = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = _extract_json(text)
             if parsed is not None:
-                return parsed, f"gemini:{cfg['gemini_model']}", ""
+                return parsed, f"gemini:{cfg['gemini_model']}", "", usage_tuple
             fallback_reason = "Gemini 返回内容未能解析为合法 JSON"
             logger.warning("Gemini returned non-JSON output for model=%s", cfg["gemini_model"])
         except Exception as exc:
@@ -520,6 +533,9 @@ def _call_multimodal_json(
         fallback_reason = "未配置 Gemini API Key"
 
     if provider == "openai_compatible" and cfg.get("openai_api_key"):
+        base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+        if not is_safe_outbound_url(base_url, allow_local=settings.allow_local_ai_base_url, require_https=False):
+            return None, "demo_fallback", "OpenAI 兼容接口 Base URL 指向受限内网地址", None
         user_content: list[dict] = [{"type": "text", "text": user_prompt}]
         for p in image_paths[:4]:
             encoded = _encode_image(p)
@@ -529,7 +545,7 @@ def _call_multimodal_json(
                     "type": "image_url",
                     "image_url": {"url": f"data:{mime};base64,{b64}"},
                 })
-        url = f"{cfg['openai_base_url']}/chat/completions"
+        url = f"{base_url}/chat/completions"
         try:
             resp = httpx.post(
                 url,
@@ -551,12 +567,12 @@ def _call_multimodal_json(
             p_tok = int(usage.get("prompt_tokens") or 0)
             c_tok = int(usage.get("completion_tokens") or 0)
             t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
-            _record_usage(db, project_id, feature, "openai_compatible", cfg["openai_model"], p_tok, c_tok, t_tok)
+            usage_tuple = ("openai_compatible", cfg["openai_model"], p_tok, c_tok, t_tok)
 
             text = data["choices"][0]["message"]["content"]
             parsed = _extract_json(text)
             if parsed is not None:
-                return parsed, f"openai_compatible:{cfg['openai_model']}", ""
+                return parsed, f"openai_compatible:{cfg['openai_model']}", "", usage_tuple
             fallback_reason = "OpenAI 兼容接口返回内容未能解析为合法 JSON"
             logger.warning("OpenAI-compatible API returned non-JSON output for model=%s", cfg["openai_model"])
         except Exception as exc:
@@ -565,21 +581,66 @@ def _call_multimodal_json(
     elif provider == "openai_compatible":
         fallback_reason = "未配置 OpenAI 兼容 API Key"
 
-    return None, "demo_fallback", fallback_reason
+    return None, "demo_fallback", fallback_reason, usage_tuple
 
 
-def analyze_inspection_images(
-    project_ai_config: dict | None,
+def _call_multimodal_json(
+    cfg: dict,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: list[Path] | None = None,
+    db: Session | None = None,
+    project_id: int | None = None,
+    feature: str = "general",
+) -> tuple[dict | None, str, str]:
+    provider = cfg.get("provider", "demo")
+    if provider in ("gemini", "openai_compatible"):
+        quota_msg = _check_quota(db, project_id, cfg)
+        if quota_msg:
+            return None, "demo_fallback", quota_msg
+
+    parsed, provider_used, fallback_reason, usage_tuple = _send_multimodal_http(
+        cfg, system_prompt, user_prompt, image_paths
+    )
+    if usage_tuple:
+        prov, mod, p_tok, c_tok, t_tok = usage_tuple
+        _record_usage(db, project_id, feature, prov, mod, p_tok, c_tok, t_tok)
+    return parsed, provider_used, fallback_reason
+
+
+async def _call_multimodal_json_async(
+    cfg: dict,
+    system_prompt: str,
+    user_prompt: str,
+    image_paths: list[Path] | None = None,
+    db: Session | None = None,
+    project_id: int | None = None,
+    feature: str = "general",
+) -> tuple[dict | None, str, str]:
+    """Non-blocking async multimodal call keeping SQLAlchemy Session strictly on the event-loop thread."""
+    provider = cfg.get("provider", "demo")
+    if provider not in ("gemini", "openai_compatible"):
+        return None, "demo_fallback", ""
+    quota_msg = _check_quota(db, project_id, cfg)
+    if quota_msg:
+        return None, "demo_fallback", quota_msg
+
+    parsed, provider_used, fallback_reason, usage_tuple = await asyncio.to_thread(
+        _send_multimodal_http, cfg, system_prompt, user_prompt, image_paths
+    )
+    if usage_tuple:
+        prov, mod, p_tok, c_tok, t_tok = usage_tuple
+        _record_usage(db, project_id, feature, prov, mod, p_tok, c_tok, t_tok)
+    return parsed, provider_used, fallback_reason
+
+
+def _build_inspection_prompts(
     room_name: str,
     task_title: str,
     task_stage: str,
     user_note: str,
     knowledge_snippets: list[str],
-    image_paths: list[Path],
-    db: Session | None = None,
-    project_id: int | None = None,
-) -> dict:
-    cfg = _resolve_ai_config(project_ai_config)
+) -> tuple[str, str]:
     kb_text = "\n\n".join(knowledge_snippets) if knowledge_snippets else "按通用国标家装验收标准执行。"
     system_prompt = (
         "你是一位资深中国家装第三方监理工程师。请根据上传的现场施工/验收照片、所在房间、当前工序以及验收规范，"
@@ -596,9 +657,18 @@ def analyze_inspection_images(
         f"参考施工规范：\n{kb_text}\n"
         "请仔细检查照片中的潜在隐患与验收问题。若照片为验收测试（如打压表、闭水、空鼓），请指出关键读数或应复核点。"
     )
-    parsed, provider_used, fallback_reason = _call_multimodal_json(
-        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="inspection"
-    )
+    return system_prompt, user_prompt
+
+
+def _format_inspection_result(
+    parsed: dict | None,
+    provider_used: str,
+    fallback_reason: str,
+    room_name: str,
+    task_title: str,
+    task_stage: str,
+    user_note: str,
+) -> dict:
     if parsed:
         return {
             "risk_level": parsed.get("risk_level", "medium"),
@@ -682,6 +752,52 @@ def analyze_inspection_images(
     }
 
 
+def analyze_inspection_images(
+    project_ai_config: dict | None,
+    room_name: str,
+    task_title: str,
+    task_stage: str,
+    user_note: str,
+    knowledge_snippets: list[str],
+    image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
+) -> dict:
+    cfg = _resolve_ai_config(project_ai_config)
+    system_prompt, user_prompt = _build_inspection_prompts(
+        room_name, task_title, task_stage, user_note, knowledge_snippets
+    )
+    parsed, provider_used, fallback_reason = _call_multimodal_json(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="inspection"
+    )
+    return _format_inspection_result(
+        parsed, provider_used, fallback_reason, room_name, task_title, task_stage, user_note
+    )
+
+
+async def analyze_inspection_images_async(
+    project_ai_config: dict | None,
+    room_name: str,
+    task_title: str,
+    task_stage: str,
+    user_note: str,
+    knowledge_snippets: list[str],
+    image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
+) -> dict:
+    cfg = _resolve_ai_config(project_ai_config)
+    system_prompt, user_prompt = _build_inspection_prompts(
+        room_name, task_title, task_stage, user_note, knowledge_snippets
+    )
+    parsed, provider_used, fallback_reason = await _call_multimodal_json_async(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="inspection"
+    )
+    return _format_inspection_result(
+        parsed, provider_used, fallback_reason, room_name, task_title, task_stage, user_note
+    )
+
+
 def parse_quick_note(
     project_ai_config: dict | None,
     text: str,
@@ -741,16 +857,7 @@ def parse_quick_note(
     }
 
 
-def audit_quote(
-    project_ai_config: dict | None,
-    area_sqm: float,
-    renovation_mode: str,
-    raw_text: str,
-    image_paths: list[Path],
-    db: Session | None = None,
-    project_id: int | None = None,
-) -> dict:
-    cfg = _resolve_ai_config(project_ai_config)
+def _build_quote_audit_prompts(area_sqm: float, renovation_mode: str, raw_text: str) -> tuple[str, str]:
     system_prompt = (
         "你是精通中国家装报价套路的造价审计专家。请审阅报价单/增项单内容，识别漏项、重复拆项、模糊材料规格、工程量虚高与按米计费陷阱。"
         "严格输出 JSON：\n"
@@ -758,9 +865,17 @@ def audit_quote(
         '"risk_items": [{"title": "风险点", "severity": "high|medium|low", "reason": "问题说明", "negotiation_tip": "谈判话术/修改建议"}]}'
     )
     user_prompt = f"房屋面积：{area_sqm}㎡，模式：{renovation_mode}\n报价单/增项内容：\n{raw_text or '见附件图片'}"
-    parsed, provider_used, fallback_reason = _call_multimodal_json(
-        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="quote_audit"
-    )
+    return system_prompt, user_prompt
+
+
+def _format_quote_audit_result(
+    parsed: dict | None,
+    provider_used: str,
+    fallback_reason: str,
+    area_sqm: float,
+    renovation_mode: str,
+    raw_text: str,
+) -> dict:
     if parsed:
         return {
             "audit_summary": parsed.get("audit_summary", "报价审核完成"),
@@ -803,6 +918,44 @@ def audit_quote(
     }
 
 
+def audit_quote(
+    project_ai_config: dict | None,
+    area_sqm: float,
+    renovation_mode: str,
+    raw_text: str,
+    image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
+) -> dict:
+    cfg = _resolve_ai_config(project_ai_config)
+    system_prompt, user_prompt = _build_quote_audit_prompts(area_sqm, renovation_mode, raw_text)
+    parsed, provider_used, fallback_reason = _call_multimodal_json(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="quote_audit"
+    )
+    return _format_quote_audit_result(
+        parsed, provider_used, fallback_reason, area_sqm, renovation_mode, raw_text
+    )
+
+
+async def audit_quote_async(
+    project_ai_config: dict | None,
+    area_sqm: float,
+    renovation_mode: str,
+    raw_text: str,
+    image_paths: list[Path],
+    db: Session | None = None,
+    project_id: int | None = None,
+) -> dict:
+    cfg = _resolve_ai_config(project_ai_config)
+    system_prompt, user_prompt = _build_quote_audit_prompts(area_sqm, renovation_mode, raw_text)
+    parsed, provider_used, fallback_reason = await _call_multimodal_json_async(
+        cfg, system_prompt, user_prompt, image_paths, db=db, project_id=project_id, feature="quote_audit"
+    )
+    return _format_quote_audit_result(
+        parsed, provider_used, fallback_reason, area_sqm, renovation_mode, raw_text
+    )
+
+
 def answer_hidden_work_question(
     project_ai_config: dict | None,
     question: str,
@@ -843,10 +996,16 @@ def answer_hidden_work_question(
             f"[档案#{m['id']}] {rooms.get(m.get('room_id'), '全屋')} · {m.get('wall_orientation')} · {m.get('stage')} · {m.get('title')} | 备注：{m.get('notes')}"
             for m in top_matches
         ]
+        matched_images: list[Path] = []
+        for m in top_matches:
+            img_path = resolve_upload_path(str(m.get("image_url") or ""))
+            if img_path:
+                matched_images.append(img_path)
         parsed, provider_used, _ = _call_multimodal_json(
             cfg,
-            '你是房屋隐蔽工程档案助手。严格输出 JSON：{"answer": "基于档案记录的清晰回答与打孔避坑建议"}',
+            '你是房屋隐蔽工程视觉与档案助手。请结合上传的现场管线全景照片与文字标注，严格输出 JSON：{"answer": "基于档案记录与画面管线走向的清晰回答与打孔避坑建议"}',
             f"用户提问：{question}\n相关隐蔽档案：\n" + "\n".join(context_lines),
+            image_paths=matched_images,
             db=db,
             project_id=project_id,
             feature="hidden_work_qa",

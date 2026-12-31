@@ -1,7 +1,49 @@
+import re
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..models import KnowledgeDoc
+
+_STOP_GRAMS = {
+    "的", "了", "吗", "呢", "啊", "吧", "请问", "什么", "怎么", "如何", "多少", "需要",
+    "可以", "是否", "有没有", "标准", "要求", "注意", "一下", "我们", "这个", "那个",
+}
+
+
+def _tokenize_zh_en(query: str) -> list[str]:
+    """Extract ASCII technical tokens + overlapping Chinese 2/3-grams for zero-dependency CJK retrieval."""
+    q = (query or "").lower().strip()
+    if not q:
+        return []
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def _push(tok: str) -> None:
+        if tok and tok not in _STOP_GRAMS and tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+
+    # 1. Alphanumeric & unit tokens (e.g., 0.8mpa, 180cm, pa66, zigbee, poe, 4平方)
+    for m in re.finditer(r"[a-z0-9]+(?:\.[a-z0-9]+)?(?:cm|mm|mpa|kw|w|v|h|㎡|平方)?", q):
+        tok = m.group(0)
+        if len(tok) >= 2:
+            _push(tok)
+
+    # 2. Contiguous CJK runs -> 3-grams and 2-grams
+    for run in re.findall(r"[\u4e00-\u9fff]+", q):
+        clean = run
+        for sw in ("请问", "有没有", "是不是", "需要", "怎么", "如何", "多少", "什么"):
+            clean = clean.replace(sw, " ")
+        for seg in clean.split():
+            if len(seg) <= 1:
+                continue
+            if len(seg) <= 4:
+                _push(seg)
+            for n in (3, 2):
+                if len(seg) >= n:
+                    for i in range(len(seg) - n + 1):
+                        _push(seg[i : i + n])
+    return tokens
 
 BUILTIN_KNOWLEDGE_DOCS = [
     {
@@ -127,20 +169,25 @@ def retrieve_relevant_knowledge(db: Session, project_id: int | None, query: str,
         return []
 
     query_lower = (query or "").lower()
+    tokens = _tokenize_zh_en(query_lower)
     scored: list[tuple[int, KnowledgeDoc]] = []
     for doc in docs:
         score = 0
+        title_low = (doc.title or "").lower()
+        content_low = (doc.content or "").lower()
+        cat_low = (doc.category or "").lower()
         for kw in doc.keywords or []:
-            if kw.lower() in query_lower:
-                score += 5
-        for token in query_lower.replace("，", " ").replace(",", " ").split():
-            if len(token) >= 2:
-                if token in doc.title.lower():
-                    score += 3
-                if token in doc.content.lower():
-                    score += 1
-        if doc.category in query:
+            kw_low = kw.lower()
+            if kw_low and (kw_low in query_lower or query_lower in kw_low):
+                score += 6
+        if cat_low and (cat_low in query_lower or any(t in cat_low for t in tokens if len(t) >= 2)):
             score += 4
+        for token in tokens:
+            weight = 2 if len(token) >= 3 else 1
+            if token in title_low:
+                score += 3 * weight
+            if token in content_low:
+                score += 1 * weight
         scored.append((score, doc))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)

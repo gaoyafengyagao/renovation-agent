@@ -1181,3 +1181,373 @@ def test_sqlite_missing_attachments_migration(tmp_path: Path, monkeypatch):
         assert att_val == "[]"
 
 
+def test_p0_security_rag_and_parsing(tmp_path: Path, monkeypatch):
+    import zipfile
+    from app.services.auth import _LOGIN_FAILURES
+    from app.services.knowledge_base import retrieve_relevant_knowledge
+    from app.services.notifier import is_safe_outbound_url
+    from app.services.storage import extract_text_preview_from_file
+
+    # 1. Outbound SSRF check (allow_local toggle + metadata IP blocking)
+    assert is_safe_outbound_url("http://169.254.169.254/latest/meta-data/", allow_local=True) is False
+    assert is_safe_outbound_url("http://127.0.0.1:11434/v1", allow_local=False) is False
+    assert is_safe_outbound_url("http://127.0.0.1:11434/v1", allow_local=True) is True
+    assert is_safe_outbound_url("https://api.openai.com/v1", allow_local=False) is True
+
+    # 2. Pure-Python OpenXML .xlsx and .docx text extraction
+    xlsx_path = tmp_path / "quote.xlsx"
+    with zipfile.ZipFile(xlsx_path, "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<si><t>防水涂料</t></si><si><t>东方雨虹 2800元</t></si></sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row></sheetData></worksheet>',
+        )
+    xlsx_text = extract_text_preview_from_file(xlsx_path)
+    assert "防水涂料" in xlsx_text and "2800元" in xlsx_text
+
+    docx_path = tmp_path / "spec.docx"
+    with zipfile.ZipFile(docx_path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>卫生间淋浴区防水涂刷高度1800mm</w:t></w:r></w:p></w:body></w:document>",
+        )
+    docx_text = extract_text_preview_from_file(docx_path)
+    assert "1800mm" in docx_text and "防水" in docx_text
+
+    # 3. CJK RAG retrieval, login rate-limiting (429), token_version rotation & upload 413 guard
+    test_db = tmp_path / "test_p0_sec.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+    monkeypatch.setattr(settings, "max_upload_size_mb", 1)
+    _LOGIN_FAILURES.clear()
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+    try:
+        with TestClient(app) as client:
+            pid = client.get("/api/projects").json()[0]["id"]
+            with TestingSession() as db:
+                hits = retrieve_relevant_knowledge(db, pid, "卫生间防水闭水试验多久", top_k=3)
+                assert len(hits) >= 1
+                assert any("防水" in h.title or "闭水" in h.content for h in hits)
+
+            # Upload size limit guard (413)
+            oversized = b"x" * (1024 * 1024 + 1024)
+            too_big = client.post(
+                f"/api/projects/{pid}/documents",
+                data={"doc_type": "合同", "title": "超大测试"},
+                files={"file": ("big.txt", io.BytesIO(oversized), "text/plain")},
+            )
+            assert too_big.status_code == 413
+
+            # Auth setup -> token rotation -> rate limit 429
+            setup = client.post("/api/auth/setup", json={"enabled": True, "owner_passcode": "pass111"})
+            assert setup.status_code == 200
+            old_token = client.post("/api/auth/login", json={"passcode": "pass111"}).json()["access_token"]
+            client.cookies.clear()
+            assert client.get("/api/projects", headers={"Authorization": f"Bearer {old_token}"}).status_code == 200
+
+            rot = client.post(
+                "/api/auth/setup",
+                json={"enabled": True, "owner_passcode": "pass222"},
+                headers={"Authorization": f"Bearer {old_token}"},
+            )
+            assert rot.status_code == 200
+            assert client.get("/api/projects", headers={"Authorization": f"Bearer {old_token}"}).status_code == 401
+
+            _LOGIN_FAILURES.clear()
+            for _ in range(5):
+                res = client.post("/api/auth/login", json={"passcode": "wrong"})
+                assert res.status_code == 401
+            blocked = client.post("/api/auth/login", json={"passcode": "wrong"})
+            assert blocked.status_code == 429
+    finally:
+        _LOGIN_FAILURES.clear()
+        app.dependency_overrides.clear()
+
+
+def test_p0_p1_crud_dag_flags_and_alerts(tmp_path: Path, monkeypatch):
+    from datetime import date, timedelta
+
+    test_db = tmp_path / "test_p0_p1.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+    try:
+        with TestClient(app) as client:
+            proj = client.get("/api/projects").json()[0]
+            pid = proj["id"]
+
+            # 1. Project config_flags reconciliation & elevator_dimensions propagation
+            upd_proj = client.patch(
+                f"/api/projects/{pid}",
+                json={
+                    "config_flags": {**(proj["config_flags"] or {}), "has_balcony_window": False},
+                    "elevator_dimensions": {"elevator_width_mm": 900, "elevator_depth_mm": 1200, "elevator_height_mm": 2100},
+                },
+            )
+            assert upd_proj.status_code == 200
+            tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+            bw = next(t for t in tasks if t["code"] == "balcony_window_measure")
+            assert bw["status"] == "skipped"
+
+            # 2. Room pit_distance_mm & appliance power_watt / elevator checks + room delete
+            bath = client.post(
+                f"/api/projects/{pid}/rooms",
+                json={"name": "客卫测试", "room_type": "bathroom", "dimensions": {"pit_distance_mm": 305}},
+            ).json()
+            toilet = client.post(
+                f"/api/projects/{pid}/appliances",
+                json={
+                    "room_id": bath["id"],
+                    "category": "卫浴",
+                    "name": "智能马桶",
+                    "dimensions": {"pit_distance_mm": 400, "power_watt": 3000, "width_mm": 420, "depth_mm": 700, "height_mm": 500},
+                },
+            ).json()
+            assert toilet["dimension_check_result"]["status"] == "fail"
+            titles = [c["title"] for c in toilet["dimension_check_result"]["checks"]]
+            assert "马桶坑距不匹配" in titles
+            assert "大功率专线提醒" in titles
+            assert client.delete(f"/api/rooms/{bath['id']}").status_code == 200
+
+            # 3. Task create with predecessor_ids, cycle detection (400), delete bridges edges
+            t_a = client.post(f"/api/projects/{pid}/tasks", json={"stage": "测试", "title": "前置A", "duration_days": 2}).json()
+            t_b = client.post(
+                f"/api/projects/{pid}/tasks",
+                json={"stage": "测试", "title": "中继B", "duration_days": 3, "predecessor_ids": [t_a["id"]]},
+            ).json()
+            t_c = client.post(
+                f"/api/projects/{pid}/tasks",
+                json={"stage": "测试", "title": "后继C", "duration_days": 2, "predecessor_ids": [t_b["id"]]},
+            ).json()
+            cyc = client.patch(f"/api/tasks/{t_a['id']}", json={"predecessor_ids": [t_c["id"]]})
+            assert cyc.status_code == 400
+
+            assert client.delete(f"/api/tasks/{t_b['id']}").status_code == 200
+            deps = client.get(f"/api/projects/{pid}/tasks").json()["dependencies"]
+            assert any(d["predecessor_id"] == t_a["id"] and d["successor_id"] == t_c["id"] for d in deps)
+
+            # 4. Budget milestone CRUD + revert paid -> unpaid + quote audit delete
+            ms = client.post(f"/api/projects/{pid}/milestones", json={"title": "验收尾款", "amount": 5000}).json()
+            paid_ms = client.post(f"/api/milestones/{ms['id']}/pay").json()
+            assert paid_ms["status"] == "paid" and paid_ms["paid_at"] is not None
+            reverted = client.patch(f"/api/milestones/{ms['id']}", json={"status": "unpaid", "amount": 5500}).json()
+            assert reverted["status"] == "unpaid" and reverted["paid_at"] is None and reverted["amount"] == 5500
+            assert client.delete(f"/api/milestones/{ms['id']}").status_code == 200
+
+            qa = client.post(
+                f"/api/projects/{pid}/quote-audits",
+                data={"title": "待删审核", "raw_text": "增项按实际发生结算"},
+            ).json()["audit"]
+            assert client.delete(f"/api/quote-audits/{qa['id']}").status_code == 200
+
+            # 5. Hidden works batch upload, update, delete (with orphan cleanup)
+            hw_batch = client.post(
+                f"/api/projects/{pid}/hidden-works/batch",
+                data={"stage": "水电改造", "wall_orientation": "东墙", "title": "东墙管线"},
+                files=[
+                    ("files", ("e1.jpg", io.BytesIO(b"img-1"), "image/jpeg")),
+                    ("files", ("e2.jpg", io.BytesIO(b"img-2"), "image/jpeg")),
+                ],
+            )
+            assert hw_batch.status_code == 200 and len(hw_batch.json()) == 2
+            hw1 = hw_batch.json()[0]
+            assert client.patch(f"/api/hidden-works/{hw1['id']}", json={"title": "东墙更新标题"}).json()["title"] == "东墙更新标题"
+            assert client.delete(f"/api/hidden-works/{hw1['id']}").status_code == 200
+            assert not (test_uploads / hw1["image_url"].removeprefix("/uploads/")).exists()
+
+            # 6. Rectification overdue alert + target_url + mark all notifications read
+            yesterday = (date.today() - timedelta(days=2)).isoformat()
+            client.post(
+                f"/api/projects/{pid}/rectifications",
+                json={"title": "逾期整改项", "severity": "medium", "due_date": yesterday},
+            )
+            notifs = client.post(f"/api/projects/{pid}/notifications/refresh").json()
+            overdue = [n for n in notifs if n["notif_type"] == "rectification_overdue"]
+            assert len(overdue) >= 1 and overdue[0]["target_url"]
+            read_all = client.post(f"/api/projects/{pid}/notifications/read-all")
+            assert read_all.status_code == 200 and read_all.json()["ok"] is True
+
+            # 7. Knowledge doc CRUD + built-in read-only protection
+            docs = client.get(f"/api/projects/{pid}/knowledge").json()
+            builtin = next(d for d in docs if d["project_id"] is None)
+            assert client.patch(f"/api/knowledge/{builtin['id']}", json={"title": "hack"}).status_code == 400
+            assert client.delete(f"/api/knowledge/{builtin['id']}").status_code == 400
+            custom = client.post(
+                f"/api/projects/{pid}/knowledge",
+                json={"category": "水电", "stage": "水电", "title": "弱电箱规范", "content": "预留两路五孔插座"},
+            ).json()
+            assert client.patch(f"/api/knowledge/{custom['id']}", json={"title": "弱电箱散热规范"}).json()["title"] == "弱电箱散热规范"
+            assert client.delete(f"/api/knowledge/{custom['id']}").status_code == 200
+
+            # 8. Quick-note target=smart routing
+            qn_mat = client.post(f"/api/projects/{pid}/quick-note?commit=true&target=smart", json={"text": "买了客厅瓷砖花费 3200 元"}).json()
+            assert qn_mat["committed"]["type"] == "material_item"
+            qn_bud = client.post(f"/api/projects/{pid}/quick-note?commit=true&target=smart", json={"text": "水电合同增项结算 1800 元"}).json()
+            assert qn_bud["committed"]["type"] == "budget_item"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_p1_p2_two_way_shares_gc_backup_and_migration(tmp_path: Path, monkeypatch):
+    import zipfile
+    from sqlalchemy import text
+
+    test_db = tmp_path / "test_p2_share_bak.db"
+    test_uploads = tmp_path / "uploads"
+    test_uploads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "upload_dir", test_uploads)
+
+    engine = create_engine(f"sqlite:///{test_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", TestingSession)
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = _override_get_db
+    db_mod.Base.metadata.create_all(bind=engine)
+    try:
+        with TestClient(app) as client:
+            pid = client.get("/api/projects").json()[0]["id"]
+            tasks = client.get(f"/api/projects/{pid}/tasks").json()["tasks"]
+            t0 = tasks[0]
+
+            # 1. Passcode-protected rectification share + contractor feedback upload + revoke
+            issue = client.post(
+                f"/api/projects/{pid}/rectifications",
+                json={"task_id": t0["id"], "title": "阳角不垂直", "severity": "high"},
+            ).json()
+            share = client.post(
+                f"/api/projects/{pid}/shares",
+                json={
+                    "title": "工长整改协同单",
+                    "scope_type": "rectification_list",
+                    "passcode": "6688",
+                    "allow_contractor_upload": True,
+                    "valid_days": 5,
+                },
+            ).json()
+            assert share["has_passcode"] is True
+            assert client.get(f"/api/share/{share['token']}").status_code == 403
+            pub = client.get(f"/api/share/{share['token']}?passcode=6688")
+            assert pub.status_code == 200 and len(pub.json()["issues"]) == 1
+
+            up = client.post(
+                f"/api/share/{share['token']}/rectifications/{issue['id']}/contractor-upload",
+                data={"passcode": "6688", "contractor_note": "已重新找平修补"},
+                files={"files": ("fixed.jpg", io.BytesIO(b"fixed-photo"), "image/jpeg")},
+            )
+            assert up.status_code == 200 and up.json()["status"] == "fixed_pending_verify"
+            notifs = client.get(f"/api/projects/{pid}/notifications").json()
+            assert any(n["notif_type"] == "contractor_feedback" for n in notifs)
+
+            # 2. task_brief share includes brief_tasks, brief_ideas, brief_documents & smart_wiring_notes
+            doc = client.post(
+                f"/api/projects/{pid}/documents",
+                data={"doc_type": "平面图", "title": "交底图纸"},
+                files={"file": ("plan.txt", io.BytesIO(b"plan-content"), "text/plain")},
+            ).json()
+            brief_share = client.post(
+                f"/api/projects/{pid}/shares",
+                json={"title": "水电交底包", "scope_type": "task_brief", "task_id": t0["id"], "passcode": "1234"},
+            ).json()
+            brief_pub = client.get(f"/api/share/{brief_share['token']}?passcode=1234").json()
+            assert len(brief_pub["brief_tasks"]) == 1
+            assert len(brief_pub["brief_documents"]) == 1
+            assert "smart_wiring_notes" in brief_pub
+
+            # Revoke share -> 404
+            assert client.delete(f"/api/shares/{share['id']}").status_code == 200
+            assert client.get(f"/api/share/{share['token']}?passcode=6688").status_code == 404
+
+            # 3. Orphan GC removes stray file while keeping referenced doc file
+            orphan_dir = test_uploads / "orphan_test"
+            orphan_dir.mkdir(parents=True, exist_ok=True)
+            orphan_file = orphan_dir / "ghost.txt"
+            orphan_file.write_text("orphan", encoding="utf-8")
+            gc_res = client.post(f"/api/projects/{pid}/storage/gc").json()
+            assert gc_res["removed_files"] >= 1
+            assert not orphan_file.exists()
+            assert (test_uploads / doc["file_url"].removeprefix("/uploads/")).exists()
+
+            # 4. ZIP backup export contains manifest, README, and referenced upload
+            bak = client.get(f"/api/projects/{pid}/backup-export")
+            assert bak.status_code == 200
+            assert "application/zip" in bak.headers.get("content-type", "")
+            with zipfile.ZipFile(io.BytesIO(bak.content), "r") as zf:
+                names = zf.namelist()
+                assert "project_manifest.json" in names
+                assert "README.txt" in names
+                assert doc["file_url"].lstrip("/") in names
+    finally:
+        app.dependency_overrides.clear()
+
+    # 5. SQLite auto-migration test for the 5 newly added columns
+    mig_db = tmp_path / "legacy_p0_p2.db"
+    mig_engine = create_engine(f"sqlite:///{mig_db.as_posix()}", connect_args={"check_same_thread": False}, future=True)
+    with mig_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE projects (id INTEGER PRIMARY KEY, name VARCHAR(120) NOT NULL)"))
+        conn.execute(text("CREATE TABLE notifications (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title VARCHAR(200) DEFAULT '')"))
+        conn.execute(text("CREATE TABLE share_links (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, token VARCHAR(64) NOT NULL)"))
+    MigSession = sessionmaker(autocommit=False, autoflush=False, bind=mig_engine, future=True)
+    monkeypatch.setattr(db_mod, "engine", mig_engine)
+    monkeypatch.setattr(db_mod, "SessionLocal", MigSession)
+    db_mod.init_db()
+
+    with mig_engine.connect() as conn:
+        p_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(projects)")).fetchall()}
+        n_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(notifications)")).fetchall()}
+        s_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(share_links)")).fetchall()}
+        assert "elevator_dimensions" in p_cols
+        assert "target_url" in n_cols
+        assert {"allow_contractor_upload", "passcode_hash", "upload_count"}.issubset(s_cols)
+
+
+

@@ -169,7 +169,7 @@ def evaluate_alerts_and_milestones(
 
     created_notifs: list[Notification] = []
 
-    def _create_once(notif_type: str, severity: str, title: str, body: str) -> None:
+    def _create_once(notif_type: str, severity: str, title: str, body: str, target_url: str = "") -> None:
         exists = (
             db.query(Notification)
             .filter(
@@ -181,6 +181,8 @@ def evaluate_alerts_and_milestones(
             .first()
         )
         if exists:
+            if target_url and not exists.target_url:
+                exists.target_url = target_url
             return
         notif = Notification(
             project_id=project_id,
@@ -188,6 +190,7 @@ def evaluate_alerts_and_milestones(
             severity=severity,
             title=title,
             body=body,
+            target_url=target_url,
             sent_channels=["in_app"],
         )
         db.add(notif)
@@ -210,6 +213,7 @@ def evaluate_alerts_and_milestones(
                         f"最晚需在 {item.order_deadline.isoformat()} 前锁定型号/下单（提前期 {item.lead_time_days} 天），"
                         f"以便配合【{linked_name}】。{item.buy_timing_note}"
                     ),
+                    target_url="/appliances",
                 )
 
     # 3. Upcoming task briefing (tasks ready or starting within 2 days)
@@ -240,17 +244,19 @@ def evaluate_alerts_and_milestones(
                     severity="info",
                     title=f"即将进场交底：{t.title}（预计 {t.planned_start.isoformat()}）",
                     body=f"请提前核对材料清单并完成交底：{t.construction_notes or '按验收清单逐项交底'}{idea_note}",
+                    target_url=f"/tasks?taskId={t.id}",
                 )
 
-    # 4. Hidden work archive reminder
+    # 4. Hidden work archive reminder (warn until at least 4 wall perspectives are archived)
     hidden_count = db.query(HiddenWorkArchive).filter(HiddenWorkArchive.project_id == project_id).count()
     for t in tasks:
-        if t.requires_hidden_archive and t.status in ("in_progress", "rectifying") and hidden_count == 0:
+        if t.requires_hidden_archive and t.status in ("in_progress", "rectifying") and hidden_count < 4:
             _create_once(
                 notif_type="hidden_archive",
                 severity="warning",
-                title=f"隐蔽工程留底提醒：{t.title}封槽/覆盖前务必拍照",
-                body="当前处于隐蔽工程施工阶段，请按房间东/南/西/北墙面拍摄带参照物的全景照片存入【隐蔽档案】。",
+                title=f"隐蔽工程留底提醒：{t.title}封槽/覆盖前务必拍齐六面墙",
+                body=f"当前处于隐蔽工程施工阶段（已存 {hidden_count} 张），请按房间东/南/西/北/顶/地拍摄带参照物的全景照片存入【隐蔽档案】。",
+                target_url="/hidden-works",
             )
 
     # 5. Payment block alerts
@@ -261,6 +267,19 @@ def evaluate_alerts_and_milestones(
                 severity="high",
                 title=f"暂缓付款预警：{ms.title}",
                 body="关联施工节点存在未销项的【严重隐患】整改工单，建议工人复检销项后再支付该笔款项。",
+                target_url="/budget",
+            )
+
+    # 6. Rectification overdue reminders
+    for issue in open_issues:
+        if issue.due_date and issue.due_date < today:
+            overdue_days = (today - issue.due_date).days
+            _create_once(
+                notif_type="rectification_overdue",
+                severity="high" if issue.severity == "high" else "warning",
+                title=f"整改超期催办：{issue.title}（已逾期 {overdue_days} 天）",
+                body=f"该隐患原定于 {issue.due_date.isoformat()} 前完成整改，请尽快催促工长处理并拍照复检销项。",
+                target_url="/inspect?tab=rectify",
             )
 
     db.commit()

@@ -10,10 +10,12 @@ from ..schemas import (
     BudgetItemOut,
     BudgetItemUpdate,
     MaterialPriceOut,
+    PaymentMilestoneCreate,
     PaymentMilestoneOut,
+    PaymentMilestoneUpdate,
     QuoteAuditOut,
 )
-from ..services.ai_adapter import audit_quote
+from ..services.ai_adapter import audit_quote_async
 from ..services.auth import require_owner
 from ..services.dag_engine import evaluate_alerts_and_milestones
 from ..services.finance_rollup import (
@@ -23,6 +25,7 @@ from ..services.finance_rollup import (
     summarize_materials,
 )
 from ..services.storage import (
+    delete_unreferenced_upload_urls,
     extract_text_preview_from_file,
     is_image_filename,
     resolve_upload_path,
@@ -216,6 +219,68 @@ def move_budget_item_to_materials(
     return {"moved": True, "material_item": MaterialPriceOut.model_validate(mat)}
 
 
+@router.post("/projects/{project_id}/milestones", response_model=PaymentMilestoneOut)
+def create_milestone(
+    project_id: int,
+    payload: PaymentMilestoneCreate,
+    background_tasks: BackgroundTasks,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ms = PaymentMilestone(
+        project_id=project_id,
+        title=payload.title.strip(),
+        amount=round(max(payload.amount, 0.0), 2),
+        linked_task_id=payload.linked_task_id,
+        status="unpaid",
+    )
+    db.add(ms)
+    db.commit()
+    evaluate_alerts_and_milestones(db, project_id, background_tasks=background_tasks)
+    db.refresh(ms)
+    return ms
+
+
+@router.patch("/milestones/{milestone_id}", response_model=PaymentMilestoneOut)
+def update_milestone(
+    milestone_id: int,
+    payload: PaymentMilestoneUpdate,
+    background_tasks: BackgroundTasks,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    ms = db.query(PaymentMilestone).filter(PaymentMilestone.id == milestone_id).first()
+    if not ms:
+        raise HTTPException(status_code=404, detail="Milestone not found")
+    updates = payload.model_dump(exclude_unset=True)
+    revert_unpaid = updates.get("status") == "unpaid"
+    for k, v in updates.items():
+        setattr(ms, k, v)
+    if revert_unpaid:
+        ms.paid_at = None
+    db.commit()
+    evaluate_alerts_and_milestones(db, ms.project_id, background_tasks=background_tasks)
+    db.refresh(ms)
+    return ms
+
+
+@router.delete("/milestones/{milestone_id}")
+def delete_milestone(
+    milestone_id: int,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    ms = db.query(PaymentMilestone).filter(PaymentMilestone.id == milestone_id).first()
+    if not ms:
+        raise HTTPException(status_code=404, detail="Milestone not found")
+    db.delete(ms)
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/milestones/{milestone_id}/pay", response_model=PaymentMilestoneOut)
 def mark_milestone_paid(
     milestone_id: int,
@@ -286,7 +351,7 @@ async def create_quote_audit(
         joined = "\n\n".join(extracted_texts)
         effective_text = f"{raw_text}\n\n{joined}".strip() if raw_text.strip() else joined
 
-    res = audit_quote(
+    res = await audit_quote_async(
         project.ai_config,
         project.area_sqm,
         project.renovation_mode,
@@ -308,3 +373,21 @@ async def create_quote_audit(
     db.commit()
     db.refresh(audit)
     return {"audit": QuoteAuditOut.model_validate(audit), "provider_used": res.get("provider_used", "demo_fallback")}
+
+
+@router.delete("/quote-audits/{audit_id}")
+def delete_quote_audit(
+    audit_id: int,
+    _ctx: dict = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    audit = db.query(QuoteAudit).filter(QuoteAudit.id == audit_id).first()
+    if not audit:
+        raise HTTPException(status_code=404, detail="Quote audit not found")
+    candidates = [audit.source_image_url] + [
+        a.get("url", "") for a in (audit.attachments or []) if isinstance(a, dict)
+    ]
+    db.delete(audit)
+    db.commit()
+    delete_unreferenced_upload_urls(db, candidates)
+    return {"ok": True}

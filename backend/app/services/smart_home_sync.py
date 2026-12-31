@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 
-from ..models import MaterialPriceItem, SmartHomeDevice, SmartHomePlan
+from ..models import ApplianceItem, MaterialPriceItem, SmartHomeDevice, SmartHomePlan
 
 
 def compute_smart_device_total(
@@ -188,3 +188,34 @@ def sync_material_back_to_smart(db: Session, mat: MaterialPriceItem) -> None:
             plan.install_fee = mat.extra_fee
             plan.paid_amount = mat.paid_amount
             plan.included_in_budget = mat.included_in_budget
+
+
+def sync_material_back_to_appliance(db: Session, mat: MaterialPriceItem) -> None:
+    """Propagate edits made in MaterialPriceItem back to its 1:1 linked ApplianceItem."""
+    if not mat.appliance_id:
+        return
+    app = db.query(ApplianceItem).filter(ApplianceItem.id == mat.appliance_id).first()
+    if not app:
+        return
+    app.room_id = mat.room_id
+    app.name = mat.name
+    if (mat.brand_spec or "").strip():
+        app.brand_model = mat.brand_spec.strip()
+    if mat.status == "已淘汰":
+        mat.appliance_id = None
+        return
+    if mat.status == "比价中":
+        if mat.total_price > 0:
+            app.price_budget = mat.total_price
+        if app.status not in ("shortlisted", "selected"):
+            app.status = "shortlisted"
+    elif mat.status == "已定未付":
+        if mat.total_price > 0:
+            app.price_actual = mat.total_price
+        if app.status == "shortlisted":
+            app.status = "selected"
+    elif mat.status in ("已付定金", "已结清"):
+        if mat.total_price > 0:
+            app.price_actual = mat.total_price
+        if app.status in ("shortlisted", "selected"):
+            app.status = "ordered"
